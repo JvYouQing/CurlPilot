@@ -1,0 +1,125 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const Core = require('../assets/curl.js');
+
+test('bash: Chrome Copy as cURL with JSON body', () => {
+  const { state } = Core.parseCurl(
+    "curl 'https://api.example.com/users?page=2&size=20' \\\n" +
+    "  -H 'accept: application/json' \\\n" +
+    "  -H 'authorization: Bearer abc123' \\\n" +
+    "  -H 'content-type: application/json' \\\n" +
+    "  --data-raw '{\"name\":\"张三\",\"age\":30}'"
+  );
+  assert.strictEqual(state.method, 'POST');
+  assert.deepStrictEqual(state.params, [
+    { key: 'page', value: '2', enabled: true },
+    { key: 'size', value: '20', enabled: true }
+  ]);
+  assert.strictEqual(state.auth.type, 'bearer');
+  assert.strictEqual(state.auth.token, 'abc123');
+  assert.strictEqual(state.bodyType, 'json');
+  assert.strictEqual(JSON.parse(state.bodyText).name, '张三');
+  assert.ok(!state.headers.some((h) => h.key.toLowerCase() === 'authorization'));
+});
+
+test('cmd: Copy as cURL (cmd) format', () => {
+  const { state } = Core.parseCurl(
+    'curl ^"https://api.example.com/search?q=a^&b=1^" ^\n' +
+    '  -H ^"accept: application/json^" ^\n' +
+    '  --data-raw ^"{\\"keyword\\":\\"test\\"}^"'
+  );
+  assert.strictEqual(state.method, 'POST');
+  assert.strictEqual(state.params[0].value, 'a');
+  assert.strictEqual(state.params[1].key, 'b');
+  assert.strictEqual(state.bodyType, 'json');
+  assert.strictEqual(JSON.parse(state.bodyText).keyword, 'test');
+});
+
+test('manual GET with params round-trips through buildRequest/buildCurl', () => {
+  const s = Core.emptyState();
+  s.method = 'GET';
+  s.url = 'http://localhost:8080/api/list?old=1';
+  s.params = [
+    { key: 'page', value: '1', enabled: true },
+    { key: 'debug', value: 'true', enabled: false }
+  ];
+  const req = Core.buildRequest(s);
+  assert.strictEqual(req.url, 'http://localhost:8080/api/list?page=1');
+  const curl = Core.buildCurl(s);
+  const { state } = Core.parseCurl(curl);
+  assert.strictEqual(state.method, 'GET');
+  assert.deepStrictEqual(state.params, [{ key: 'page', value: '1', enabled: true }]);
+});
+
+test('form-urlencoded data and -u basic auth', () => {
+  const { state } = Core.parseCurl(
+    "curl -u admin:secret -d 'a=1&b=hello+world' https://example.com/login"
+  );
+  assert.strictEqual(state.method, 'POST');
+  assert.strictEqual(state.auth.type, 'basic');
+  assert.strictEqual(state.auth.username, 'admin');
+  assert.strictEqual(state.bodyType, 'urlencoded');
+  assert.deepStrictEqual(state.urlencodedFields[1], { key: 'b', value: 'hello world', enabled: true });
+  const req = Core.buildRequest(state);
+  const auth = req.headers.find(([k]) => k === 'Authorization');
+  assert.strictEqual(auth[1], 'Basic ' + Buffer.from('admin:secret').toString('base64'));
+});
+
+test('-F form-data and cookie header', () => {
+  const { state, warnings } = Core.parseCurl(
+    "curl -b 'session=xyz' -F 'title=hi' -F 'file=@a.png' https://example.com/upload"
+  );
+  assert.strictEqual(state.bodyType, 'formdata');
+  assert.strictEqual(state.formFields[0].value, 'hi');
+  assert.ok(state.headers.some((h) => h.key === 'Cookie' && h.value === 'session=xyz'));
+  assert.ok(warnings.some((w) => w.includes('文件上传')));
+});
+
+test('-G moves data into query string', () => {
+  const { state } = Core.parseCurl("curl -G -d 'q=vue' -d 'page=3' https://example.com/search");
+  assert.strictEqual(state.method, 'GET');
+  assert.strictEqual(state.bodyType, 'none');
+  assert.deepStrictEqual(state.params.map((p) => p.key), ['q', 'page']);
+});
+
+test('explicit method, custom header, raw body', () => {
+  const { state } = Core.parseCurl(
+    "curl -X PUT https://example.com/items/1 -H 'X-Trace: abc' -H 'Content-Type: text/plain' --data-raw 'hello'"
+  );
+  assert.strictEqual(state.method, 'PUT');
+  assert.strictEqual(state.bodyType, 'raw');
+  assert.strictEqual(state.bodyText, 'hello');
+  assert.ok(state.headers.some((h) => h.key === 'X-Trace'));
+});
+
+test('buildCurl output parses back to the same request', () => {
+  const s = Core.emptyState();
+  s.method = 'POST';
+  s.url = 'https://api.example.com/order';
+  s.headers = [{ key: 'X-Env', value: 'fat', enabled: true }];
+  s.bodyType = 'json';
+  s.bodyText = '{"id":1,"note":"it\'s ok"}';
+  s.auth.type = 'bearer';
+  s.auth.token = 'tok-1';
+  const { state } = Core.parseCurl(Core.buildCurl(s));
+  assert.strictEqual(state.method, 'POST');
+  assert.strictEqual(state.auth.token, 'tok-1');
+  assert.strictEqual(JSON.parse(state.bodyText).note, "it's ok");
+  assert.ok(state.headers.some((h) => h.key === 'X-Env' && h.value === 'fat'));
+});
+
+test('GET with body warns and drops body', () => {
+  const s = Core.emptyState();
+  s.url = 'https://example.com/';
+  s.bodyType = 'json';
+  s.bodyText = '{"a":1}';
+  const req = Core.buildRequest(s);
+  assert.strictEqual(req.body.kind, 'none');
+  assert.ok(req.warnings.length > 0);
+});
+
+test('rejects non-curl input', () => {
+  assert.throws(() => Core.parseCurl('wget https://example.com'), /curl/);
+  assert.throws(() => Core.parseCurl('curl -H "a: b"'), /URL/);
+});

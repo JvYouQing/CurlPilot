@@ -1,0 +1,31 @@
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    },
+    "default_title": "打开 CurlPilot"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "description": "支持粘贴 cURL、手动填写 URL/Params/Headers/Body/Auth 的浏览器 API 调试插件，可调内网与 localhost 接口。",
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png"
+  },
+  "manifest_version": 3,
+  "name": "CurlPilot - API 调试助手",
+  "permissions": [
+    "storage",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "version": "1.0.0"
+}

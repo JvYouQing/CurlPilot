@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CurlPilot - API 调试助手</title>
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img class="brand-icon" src="icons/icon48.png" alt="">
+    <span class="brand-name">CurlPilot</span>
+    <span class="brand-sub">API 调试助手</span>
+    <span class="version" id="versionBadge">v1.0.0</span>
+  </div>
+  <div class="topbar-actions">
+    <button id="importCurlBtn" class="btn btn-ghost" type="button">导入 cURL</button>
+    <button id="copyCurlBtn" class="btn btn-ghost" type="button">复制为 cURL</button>
+    <button id="historyToggleBtn" class="btn btn-ghost" type="button">历史记录</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="history" id="historyPanel" hidden>
+    <div class="history-head">
+      <span>历史记录</span>
+      <button id="clearHistoryBtn" class="btn btn-mini btn-danger-ghost" type="button">清空</button>
+    </div>
+    <div class="history-list" id="historyList"></div>
+    <p class="history-note">保存在浏览器本地，包含请求头与 Token，请勿在公共电脑上留存。</p>
+  </aside>
+
+  <main class="main">
+    <section class="card request-card">
+      <div class="url-row">
+        <select id="methodSelect" class="method-select" aria-label="请求方法">
+          <option>GET</option>
+          <option>POST</option>
+          <option>PUT</option>
+          <option>PATCH</option>
+          <option>DELETE</option>
+          <option>HEAD</option>
+          <option>OPTIONS</option>
+        </select>
+        <input id="urlInput" class="url-input" type="text" spellcheck="false"
+               placeholder="输入 URL，或直接把 cURL 粘贴到这里">
+        <button id="sendBtn" class="btn btn-primary" type="button">发送</button>
+        <button id="resetBtn" class="btn btn-danger" type="button">清空</button>
+      </div>
+      <p class="hint">小提示：把 Chrome 开发者工具里「Copy as cURL」复制的内容粘贴到 URL 框或页面任意位置，即可自动填好下面的参数。</p>
+
+      <nav class="tabs" id="requestTabs">
+        <button class="tab active" data-tab="params" type="button">Params <span class="tab-count" id="paramsCount"></span></button>
+        <button class="tab" data-tab="headers" type="button">Headers <span class="tab-count" id="headersCount"></span></button>
+        <button class="tab" data-tab="body" type="button">Body</button>
+        <button class="tab" data-tab="auth" type="button">Auth</button>
+      </nav>
+
+      <div class="tab-panel" id="panel-params">
+        <table class="kv-table">
+          <thead><tr><th class="col-check"></th><th>Key</th><th>Value</th><th class="col-del"></th></tr></thead>
+          <tbody id="paramsBody"></tbody>
+        </table>
+        <button class="btn btn-mini" data-add="params" type="button">+ 添加参数</button>
+      </div>
+
+      <div class="tab-panel" id="panel-headers" hidden>
+        <table class="kv-table">
+          <thead><tr><th class="col-check"></th><th>Key</th><th>Value</th><th class="col-del"></th></tr></thead>
+          <tbody id="headersBody"></tbody>
+        </table>
+        <datalist id="headerNames">
+          <option value="Content-Type"></option>
+          <option value="Authorization"></option>
+          <option value="Accept"></option>
+          <option value="Cookie"></option>
+          <option value="User-Agent"></option>
+          <option value="Referer"></option>
+          <option value="Origin"></option>
+          <option value="X-Requested-With"></option>
+        </datalist>
+        <button class="btn btn-mini" data-add="headers" type="button">+ 添加请求头</button>
+      </div>
+
+      <div class="tab-panel" id="panel-body" hidden>
+        <div class="body-type-row" id="bodyTypeRow">
+          <label><input type="radio" name="bodyType" value="none"> 无</label>
+          <label><input type="radio" name="bodyType" value="json"> JSON</label>
+          <label><input type="radio" name="bodyType" value="urlencoded"> form-urlencoded</label>
+          <label><input type="radio" name="bodyType" value="formdata"> form-data</label>
+          <label><input type="radio" name="bodyType" value="raw"> Raw</label>
+          <span class="body-tools" id="jsonTools" hidden>
+            <button class="btn btn-mini" id="formatJsonBtn" type="button">格式化</button>
+            <span class="json-status" id="jsonStatus"></span>
+          </span>
+          <span class="body-tools" id="rawTools" hidden>
+            <select id="rawContentType" aria-label="Raw Content-Type">
+              <option>text/plain</option>
+              <option>application/xml</option>
+              <option>text/html</option>
+              <option>application/javascript</option>
+            </select>
+          </span>
+        </div>
+
+        <div id="bodyTextWrap" hidden>
+          <textarea id="bodyText" class="body-text" spellcheck="false"
+                    placeholder='{"key": "value"}'></textarea>
+        </div>
+        <div id="bodyUrlencodedWrap" hidden>
+          <table class="kv-table">
+            <thead><tr><th class="col-check"></th><th>Key</th><th>Value</th><th class="col-del"></th></tr></thead>
+            <tbody id="urlencodedBody"></tbody>
+          </table>
+          <button class="btn btn-mini" data-add="urlencodedFields" type="button">+ 添加字段</button>
+        </div>
+        <div id="bodyFormdataWrap" hidden>
+          <table class="kv-table">
+            <thead><tr><th class="col-check"></th><th>Key</th><th>Value</th><th class="col-del"></th></tr></thead>
+            <tbody id="formdataBody"></tbody>
+          </table>
+          <button class="btn btn-mini" data-add="formFields" type="button">+ 添加字段</button>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="panel-auth" hidden>
+        <div class="auth-row">
+          <label class="field-label" for="authType">类型</label>
+          <select id="authType">
+            <option value="none">无</option>
+            <option value="bearer">Bearer Token</option>
+            <option value="basic">Basic Auth</option>
+            <option value="apikey">API Key</option>
+          </select>
+        </div>
+        <div class="auth-fields" id="authBearer" hidden>
+          <label class="field-label" for="authToken">Token</label>
+          <input id="authToken" type="text" spellcheck="false" placeholder="粘贴 Token，不需要带 Bearer 前缀">
+        </div>
+        <div class="auth-fields" id="authBasic" hidden>
+          <label class="field-label" for="authUsername">用户名</label>
+          <input id="authUsername" type="text" spellcheck="false">
+          <label class="field-label" for="authPassword">密码</label>
+          <input id="authPassword" type="password">
+        </div>
+        <div class="auth-fields" id="authApiKey" hidden>
+          <label class="field-label" for="apiKeyName">Key 名称</label>
+          <input id="apiKeyName" type="text" spellcheck="false" value="X-API-Key">
+          <label class="field-label" for="apiKeyValue">Key 值</label>
+          <input id="apiKeyValue" type="text" spellcheck="false">
+          <label class="field-label" for="apiKeyIn">放在</label>
+          <select id="apiKeyIn">
+            <option value="header">Headers</option>
+            <option value="query">Params</option>
+          </select>
+        </div>
+        <label class="cookie-toggle">
+          <input type="checkbox" id="withCookies">
+          携带浏览器里该站点的 Cookie（已登录状态）
+        </label>
+      </div>
+    </section>
+
+    <section class="card response-card">
+      <div class="response-head">
+        <span class="response-title">响应</span>
+        <span class="status-badge" id="statusBadge" hidden></span>
+        <span class="response-meta" id="responseMeta"></span>
+        <span class="response-actions">
+          <button class="btn btn-mini" id="copyResponseBtn" type="button" disabled>复制响应</button>
+          <button class="btn btn-mini" id="downloadResponseBtn" type="button" disabled>下载</button>
+        </span>
+      </div>
+      <nav class="tabs" id="responseTabs">
+        <button class="tab active" data-rtab="pretty" type="button">Body</button>
+        <button class="tab" data-rtab="raw" type="button">原始</button>
+        <button class="tab" data-rtab="headers" type="button">Headers</button>
+      </nav>
+      <div class="response-body" id="responseBody">
+        <p class="response-empty">发送请求后，响应会显示在这里。</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-mask" id="importModal" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <span>导入 cURL</span>
+      <button class="btn btn-mini" id="importCancelBtn" type="button">关闭</button>
+    </div>
+    <textarea id="importText" class="import-text" spellcheck="false"
+              placeholder="把 cURL 命令粘贴到这里，支持 bash 和 cmd 两种格式"></textarea>
+    <p class="modal-error" id="importError" hidden></p>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="importConfirmBtn" type="button">解析并填入</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="assets/curl.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
