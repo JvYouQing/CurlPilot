@@ -12,9 +12,10 @@
     <img class="brand-icon" src="icons/icon48.png" alt="">
     <span class="brand-name">CurlPilot</span>
     <span class="brand-sub">API 调试助手</span>
-    <span class="version" id="versionBadge">v1.0.0</span>
+    <span class="version" id="versionBadge">v1.1.0</span>
   </div>
   <div class="topbar-actions">
+    <button id="saveRequestBtn" class="btn btn-ghost" type="button">保存请求</button>
     <button id="importCurlBtn" class="btn btn-ghost" type="button">导入 cURL</button>
     <button id="copyCurlBtn" class="btn btn-ghost" type="button">复制为 cURL</button>
     <button id="historyToggleBtn" class="btn btn-ghost" type="button">历史记录</button>
@@ -22,13 +23,24 @@
 </header>
 
 <div class="layout">
-  <aside class="history" id="historyPanel" hidden>
-    <div class="history-head">
-      <span>历史记录</span>
-      <button id="clearHistoryBtn" class="btn btn-mini btn-danger-ghost" type="button">清空</button>
+  <aside class="history" id="historyPanel">
+    <nav class="side-tabs" id="sideTabs">
+      <button class="side-tab" data-side="saved" type="button">已保存 <span class="tab-count" id="savedCount"></span></button>
+      <button class="side-tab active" data-side="history" type="button">历史记录</button>
+    </nav>
+    <div class="side-panel" id="savedPanel" hidden>
+      <input id="savedSearch" class="side-search" type="text" placeholder="搜索已保存的请求">
+      <div class="history-list" id="savedList"></div>
+      <p class="history-note">只记录你手动保存的请求，保存在浏览器本地，包含请求头与 Token。</p>
     </div>
-    <div class="history-list" id="historyList"></div>
-    <p class="history-note">保存在浏览器本地，包含请求头与 Token，请勿在公共电脑上留存。</p>
+    <div class="side-panel" id="historyInner">
+      <div class="history-head">
+        <span>最近发送</span>
+        <button id="clearHistoryBtn" class="btn btn-mini btn-danger-ghost" type="button">清空</button>
+      </div>
+      <div class="history-list" id="historyList"></div>
+      <p class="history-note">保存在浏览器本地，包含请求头与 Token，请勿在公共电脑上留存。</p>
+    </div>
   </aside>
 
   <main class="main">
@@ -168,6 +180,8 @@
         <span class="status-badge" id="statusBadge" hidden></span>
         <span class="response-meta" id="responseMeta"></span>
         <span class="response-actions">
+          <button class="btn btn-mini" id="expandAllBtn" type="button" hidden>全部展开</button>
+          <button class="btn btn-mini" id="collapseAllBtn" type="button" hidden>全部折叠</button>
           <button class="btn btn-mini" id="copyResponseBtn" type="button" disabled>复制响应</button>
           <button class="btn btn-mini" id="downloadResponseBtn" type="button" disabled>下载</button>
         </span>
@@ -195,6 +209,21 @@
     <p class="modal-error" id="importError" hidden></p>
     <div class="modal-actions">
       <button class="btn btn-primary" id="importConfirmBtn" type="button">解析并填入</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="saveModal" hidden>
+  <div class="modal modal-small">
+    <div class="modal-head">
+      <span id="saveModalTitle">保存请求</span>
+      <button class="btn btn-mini" id="saveCancelBtn" type="button">关闭</button>
+    </div>
+    <label class="field-label" for="saveNameInput">请求名字</label>
+    <input id="saveNameInput" class="save-name-input" type="text" placeholder="给这个请求起个名字">
+    <p class="modal-error" id="saveError" hidden></p>
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="saveConfirmBtn" type="button">保存</button>
     </div>
   </div>
 </div>

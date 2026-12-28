@@ -7,6 +7,8 @@ let state = Core.emptyState();
 let lastResponse = null;
 let responseTab = 'pretty';
 let historyItems = [];
+let savedItems = [];
+let saveModalContext = null; // { mode: 'save'|'rename', snapshot, id }
 let abortController = null;
 let abortReason = '';
 
@@ -404,6 +406,8 @@ async function sendRequest() {
     setStatus('err', elapsed + ' ms');
     $('responseBody').innerHTML = '<span class="response-error">' + escapeHtml(msg) + '</span>';
     $('copyResponseBtn').disabled = true;
+    $('expandAllBtn').hidden = true;
+    $('collapseAllBtn').hidden = true;
     $('downloadResponseBtn').disabled = true;
     addHistory(0);
   } finally {
@@ -439,16 +443,44 @@ function setStatus(kind, meta) {
   $('responseMeta').textContent = meta || '';
 }
 
-function highlightJson(pretty) {
-  return escapeHtml(pretty).replace(
-    /("(\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*")(\s*:)?|\b(true|false)\b|\bnull\b|-?\d+(\.\d+)?([eE][+-]?\d+)?/g,
-    (m, str, _u, colon, bool) => {
-      if (str) return colon ? '<span class="j-key">' + str + '</span>' + colon : '<span class="j-str">' + str + '</span>';
-      if (bool) return '<span class="j-bool">' + m + '</span>';
-      if (m === 'null') return '<span class="j-null">null</span>';
-      return '<span class="j-num">' + m + '</span>';
-    }
-  );
+/* foldable JSON tree for the response body */
+function renderJsonNode(value, comma) {
+  comma = comma || '';
+  if (value === null) return '<span class="j-null">null</span>' + comma;
+  if (typeof value === 'string') return '<span class="j-str">' + escapeHtml(JSON.stringify(value)) + '</span>' + comma;
+  if (typeof value === 'number') return '<span class="j-num">' + value + '</span>' + comma;
+  if (typeof value === 'boolean') return '<span class="j-bool">' + value + '</span>' + comma;
+  const isArray = Array.isArray(value);
+  const keys = isArray ? value.map((_, i) => i) : Object.keys(value);
+  const open = isArray ? '[' : '{';
+  const close = isArray ? ']' : '}';
+  if (!keys.length) return open + close + comma;
+  const countText = isArray ? keys.length + ' 项' : keys.length + ' 个字段';
+  const entries = keys.map((key, i) => {
+    const childComma = i < keys.length - 1 ? ',' : '';
+    const label = isArray ? '' : '<span class="j-key">' + escapeHtml(JSON.stringify(key)) + '</span>: ';
+    return '<div class="jt-entry">' + label + renderJsonNode(value[key], childComma) + '</div>';
+  }).join('');
+  return '<span class="jt-node">' +
+    '<span class="jt-toggle" title="折叠/展开">▼</span>' + open +
+    '<span class="jt-summary" hidden> … ' + close + comma +
+    ' <span class="jt-count">' + countText + '</span></span>' +
+    '<div class="jt-children">' + entries + '</div>' +
+    '<div class="jt-close">' + close + comma + '</div>' +
+    '</span>';
+}
+
+function setNodeCollapsed(node, collapsed) {
+  node.classList.toggle('collapsed', collapsed);
+  const toggle = node.querySelector(':scope > .jt-toggle');
+  const summary = node.querySelector(':scope > .jt-summary');
+  if (toggle) toggle.textContent = collapsed ? '▶' : '▼';
+  if (summary) summary.hidden = !collapsed;
+}
+
+function setAllJsonCollapsed(collapsed) {
+  document.querySelectorAll('#responseBody .jt-node')
+    .forEach((node) => setNodeCollapsed(node, collapsed));
 }
 
 function renderResponse() {
@@ -459,6 +491,8 @@ function renderResponse() {
   $('copyResponseBtn').disabled = false;
   $('downloadResponseBtn').disabled = false;
   const box = $('responseBody');
+  $('expandAllBtn').hidden = true;
+  $('collapseAllBtn').hidden = true;
   if (responseTab === 'headers') {
     box.innerHTML = '<table class="resp-headers">' + lastResponse.headers
       .map(([k, v]) => '<tr><td>' + escapeHtml(k) + '</td><td>' + escapeHtml(v) + '</td></tr>')
@@ -468,9 +502,11 @@ function renderResponse() {
   } else {
     const text = lastResponse.text;
     if (!text) { box.innerHTML = '<span class="response-empty">(空响应)</span>'; return; }
-    if (text.length < 2 * 1024 * 1024) {
+    if (text.length < 1024 * 1024) {
       try {
-        box.innerHTML = highlightJson(JSON.stringify(JSON.parse(text), null, 2));
+        box.innerHTML = renderJsonNode(JSON.parse(text), '');
+        $('expandAllBtn').hidden = false;
+        $('collapseAllBtn').hidden = false;
         return;
       } catch (e) { /* not json */ }
     }
@@ -507,9 +543,20 @@ function renderHistory() {
       '<span class="h-url">' + escapeHtml(item.state.url) + '</span>' +
       '<div class="h-time">' + escapeHtml(time) +
       (item.status ? ' · ' + item.status : ' · 失败') + '</div>';
+    const actions = document.createElement('span');
+    actions.className = 'h-actions';
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'h-act';
+    save.textContent = '保存';
+    save.title = '保存为常用请求';
+    save.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSaveModal(JSON.parse(JSON.stringify(item.state)));
+    });
     const del = document.createElement('button');
     del.type = 'button';
-    del.className = 'h-del';
+    del.className = 'h-act h-act-del';
     del.textContent = '✕';
     del.title = '删除这条记录';
     del.addEventListener('click', (e) => {
@@ -518,13 +565,152 @@ function renderHistory() {
       store.set({ history: historyItems });
       renderHistory();
     });
-    div.appendChild(del);
+    actions.append(save, del);
+    div.appendChild(actions);
     div.addEventListener('click', () => {
       applyState(JSON.parse(JSON.stringify(item.state)));
       toast('已恢复这条历史请求');
     });
     list.appendChild(div);
   });
+}
+
+/* ---------- saved requests ---------- */
+function defaultSaveName(snapshot) {
+  let path = snapshot.url || '';
+  try {
+    const u = new URL(snapshot.url);
+    path = u.pathname && u.pathname !== '/' ? u.pathname : u.host;
+  } catch (e) { /* keep raw url */ }
+  return ((snapshot.method || 'GET') + ' ' + path).trim();
+}
+
+function openSaveModal(snapshot) {
+  saveModalContext = { mode: 'save', snapshot };
+  $('saveModalTitle').textContent = '保存请求';
+  $('saveNameInput').value = defaultSaveName(snapshot);
+  $('saveError').hidden = true;
+  $('saveModal').hidden = false;
+  $('saveNameInput').focus();
+  $('saveNameInput').select();
+}
+
+function openRenameModal(item) {
+  saveModalContext = { mode: 'rename', id: item.id };
+  $('saveModalTitle').textContent = '重命名';
+  $('saveNameInput').value = item.name;
+  $('saveError').hidden = true;
+  $('saveModal').hidden = false;
+  $('saveNameInput').focus();
+  $('saveNameInput').select();
+}
+
+function confirmSaveModal() {
+  if (!saveModalContext) return;
+  const name = $('saveNameInput').value.trim();
+  if (!name) {
+    $('saveError').textContent = '名字不能为空';
+    $('saveError').hidden = false;
+    return;
+  }
+  if (saveModalContext.mode === 'rename') {
+    const dup = savedItems.some((i) => i.name === name && i.id !== saveModalContext.id);
+    if (dup) {
+      $('saveError').textContent = '已存在同名的保存请求';
+      $('saveError').hidden = false;
+      return;
+    }
+    const item = savedItems.find((i) => i.id === saveModalContext.id);
+    if (item) item.name = name;
+    store.set({ savedRequests: savedItems });
+    renderSaved();
+    $('saveModal').hidden = true;
+    toast('已重命名为「' + name + '」');
+    return;
+  }
+  const existing = savedItems.find((i) => i.name === name);
+  if (existing && !confirm('已存在同名的保存请求「' + name + '」，覆盖它吗？')) return;
+  if (existing) {
+    existing.state = saveModalContext.snapshot;
+    existing.time = Date.now();
+    savedItems = [existing].concat(savedItems.filter((i) => i !== existing));
+  } else {
+    savedItems.unshift({
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+      name,
+      time: Date.now(),
+      state: saveModalContext.snapshot
+    });
+  }
+  store.set({ savedRequests: savedItems });
+  renderSaved();
+  $('saveModal').hidden = true;
+  $('historyPanel').hidden = false;
+  setSideTab('saved');
+  toast('已保存「' + name + '」');
+}
+
+function renderSaved() {
+  $('savedCount').textContent = savedItems.length || '';
+  const list = $('savedList');
+  const keyword = ($('savedSearch').value || '').trim().toLowerCase();
+  const items = keyword
+    ? savedItems.filter((i) =>
+        i.name.toLowerCase().includes(keyword) ||
+        (i.state.url || '').toLowerCase().includes(keyword))
+    : savedItems;
+  list.innerHTML = '';
+  if (!items.length) {
+    list.innerHTML = '<p class="history-empty">' +
+      (keyword ? '没有匹配的保存请求。' : '暂无保存的请求，点顶部「保存请求」把当前请求存下来。') + '</p>';
+    return;
+  }
+  items.forEach((item) => {
+    const div = document.createElement('div');
+    div.className = 'history-item';
+    div.innerHTML =
+      '<div class="h-name">' + escapeHtml(item.name) + '</div>' +
+      '<span class="h-method">' + escapeHtml(item.state.method) + '</span>' +
+      '<span class="h-url">' + escapeHtml(item.state.url) + '</span>';
+    const actions = document.createElement('span');
+    actions.className = 'h-actions';
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.className = 'h-act';
+    rename.textContent = '✎';
+    rename.title = '重命名';
+    rename.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openRenameModal(item);
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'h-act h-act-del';
+    del.textContent = '✕';
+    del.title = '删除这个保存请求';
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!confirm('删除保存请求「' + item.name + '」？')) return;
+      savedItems = savedItems.filter((i) => i.id !== item.id);
+      store.set({ savedRequests: savedItems });
+      renderSaved();
+    });
+    actions.append(rename, del);
+    div.appendChild(actions);
+    div.addEventListener('click', () => {
+      applyState(JSON.parse(JSON.stringify(item.state)));
+      toast('已恢复「' + item.name + '」');
+    });
+    list.appendChild(div);
+  });
+}
+
+function setSideTab(name) {
+  document.querySelectorAll('#sideTabs .side-tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.side === name);
+  });
+  $('savedPanel').hidden = name !== 'saved';
+  $('historyInner').hidden = name !== 'history';
 }
 
 /* ---------- wiring ---------- */
@@ -566,6 +752,8 @@ function init() {
     setStatus(null, '');
     $('responseBody').innerHTML = '<p class="response-empty">发送请求后，响应会显示在这里。</p>';
     $('copyResponseBtn').disabled = true;
+    $('expandAllBtn').hidden = true;
+    $('collapseAllBtn').hidden = true;
     $('downloadResponseBtn').disabled = true;
   });
 
@@ -681,7 +869,33 @@ function init() {
   $('historyToggleBtn').addEventListener('click', () => {
     const panel = $('historyPanel');
     panel.hidden = !panel.hidden;
-    store.set({ historyOpen: !panel.hidden });
+  });
+  document.querySelectorAll('#sideTabs .side-tab').forEach((tab) => {
+    tab.addEventListener('click', () => setSideTab(tab.dataset.side));
+  });
+  $('savedSearch').addEventListener('input', renderSaved);
+
+  $('saveRequestBtn').addEventListener('click', () => {
+    collectFromUi();
+    if (!state.url) { toast('请先填写 URL 再保存', 4000); return; }
+    openSaveModal(JSON.parse(JSON.stringify(state)));
+  });
+  $('saveCancelBtn').addEventListener('click', () => { $('saveModal').hidden = true; });
+  $('saveModal').addEventListener('click', (e) => {
+    if (e.target === $('saveModal')) $('saveModal').hidden = true;
+  });
+  $('saveConfirmBtn').addEventListener('click', confirmSaveModal);
+  $('saveNameInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') confirmSaveModal();
+  });
+
+  $('expandAllBtn').addEventListener('click', () => setAllJsonCollapsed(false));
+  $('collapseAllBtn').addEventListener('click', () => setAllJsonCollapsed(true));
+  $('responseBody').addEventListener('click', (e) => {
+    const toggle = e.target.closest('.jt-toggle');
+    if (!toggle) return;
+    const node = toggle.closest('.jt-node');
+    if (node) setNodeCollapsed(node, !node.classList.contains('collapsed'));
   });
   $('clearHistoryBtn').addEventListener('click', () => {
     if (!historyItems.length || !confirm('清空全部历史记录？')) return;
@@ -690,11 +904,14 @@ function init() {
     renderHistory();
   });
 
-  store.get(['draft', 'history', 'withCookies', 'historyOpen']).then((data) => {
+  store.get(['draft', 'history', 'savedRequests', 'withCookies']).then((data) => {
     historyItems = Array.isArray(data.history) ? data.history : [];
+    savedItems = Array.isArray(data.savedRequests) ? data.savedRequests : [];
     renderHistory();
+    renderSaved();
     $('withCookies').checked = !!data.withCookies;
-    $('historyPanel').hidden = !data.historyOpen;
+    $('historyPanel').hidden = false; // sidebar shown by default, on the history tab
+    setSideTab('history');
     if (data.draft && (data.draft.url || data.draft.bodyText)) applyState(data.draft);
     else applyState(Core.emptyState());
   }).catch(() => applyState(Core.emptyState()));
