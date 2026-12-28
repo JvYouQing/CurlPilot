@@ -156,8 +156,12 @@ function renderKvKeepFocus(listName, idx, field) {
 
 function updateCounts() {
   const count = (list) => list.filter((i) => i.enabled && i.key !== '').length;
-  $('paramsCount').textContent = count(state.params) || '';
-  $('headersCount').textContent = count(state.headers) || '';
+  const params = count(state.params);
+  const headers = count(state.headers);
+  $('paramsCount').textContent = params;
+  $('paramsCount').hidden = params === 0;
+  $('headersCount').textContent = headers;
+  $('headersCount').hidden = headers === 0;
 }
 
 /* ---------- URL <-> Params sync ---------- */
@@ -645,13 +649,14 @@ function confirmSaveModal() {
   store.set({ savedRequests: savedItems });
   renderSaved();
   $('saveModal').hidden = true;
-  $('historyPanel').hidden = false;
+  $('historyPanel').classList.remove('collapsed');
   setSideTab('saved');
   toast('已保存「' + name + '」');
 }
 
 function renderSaved() {
-  $('savedCount').textContent = savedItems.length || '';
+  $('savedCount').textContent = savedItems.length;
+  $('savedCount').hidden = savedItems.length === 0;
   const list = $('savedList');
   const keyword = ($('savedSearch').value || '').trim().toLowerCase();
   const items = keyword
@@ -866,9 +871,17 @@ function init() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  $('historyToggleBtn').addEventListener('click', () => {
-    const panel = $('historyPanel');
-    panel.hidden = !panel.hidden;
+  $('sidebarCollapseBtn').addEventListener('click', () => {
+    $('historyPanel').classList.add('collapsed');
+  });
+  $('sidebarExpandBtn').addEventListener('click', () => {
+    $('historyPanel').classList.remove('collapsed');
+  });
+  document.querySelectorAll('[data-strip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('historyPanel').classList.remove('collapsed');
+      setSideTab(btn.dataset.strip);
+    });
   });
   document.querySelectorAll('#sideTabs .side-tab').forEach((tab) => {
     tab.addEventListener('click', () => setSideTab(tab.dataset.side));
