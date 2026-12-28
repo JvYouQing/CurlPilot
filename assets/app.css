@@ -97,8 +97,12 @@ body {
   margin-bottom: 8px; cursor: pointer; position: relative;
 }
 .history-item:hover { border-color: var(--blue); }
-.history-item .h-method { font-weight: 700; font-size: 12px; margin-right: 6px; }
-.history-item .h-url { word-break: break-all; font-size: 13px; }
+.history-item .h-row { display: flex; align-items: baseline; gap: 6px; }
+.history-item .h-method { font-weight: 700; font-size: 12px; flex: none; }
+.history-item .h-url {
+  font-size: 13px; flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .history-item .h-time { color: var(--muted); font-size: 12px; margin-top: 3px; }
 .history-item .h-del {
   position: absolute; top: 4px; right: 6px; border: none; background: none;

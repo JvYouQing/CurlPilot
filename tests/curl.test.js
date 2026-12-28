@@ -123,3 +123,41 @@ test('rejects non-curl input', () => {
   assert.throws(() => Core.parseCurl('wget https://example.com'), /curl/);
   assert.throws(() => Core.parseCurl('curl -H "a: b"'), /URL/);
 });
+
+test('attached short option values (-XPUT, -H..., -d...)', () => {
+  const { state, warnings } = Core.parseCurl(
+    "curl -XPUT http://localhost:8080/api -H'Content-Type: application/json' -d'{\"a\":1}'"
+  );
+  assert.strictEqual(state.method, 'PUT');
+  assert.strictEqual(state.bodyType, 'json');
+  assert.strictEqual(state.bodyText, '{"a":1}');
+  assert.ok(state.headers.some((h) => h.key === 'Content-Type'));
+  assert.deepStrictEqual(warnings, []);
+});
+
+test('--data-urlencode content may contain & and =', () => {
+  const { state } = Core.parseCurl(
+    "curl http://x.test/s --data-urlencode 'q=a&b=c' --data-urlencode 'name=张 三'"
+  );
+  assert.deepStrictEqual(state.urlencodedFields, [
+    { key: 'q', value: 'a&b=c', enabled: true },
+    { key: 'name', value: '张 三', enabled: true }
+  ]);
+  const get = Core.parseCurl("curl -G http://x.test/s --data-urlencode 'q=a&b'");
+  assert.deepStrictEqual(get.state.params, [{ key: 'q', value: 'a&b', enabled: true }]);
+  assert.ok(get.state.url.includes('q=a%26b'));
+});
+
+test('-d @file warns instead of silently sending the literal text', () => {
+  const { warnings } = Core.parseCurl('curl http://x.test -d @data.json');
+  assert.ok(warnings.some((w) => w.includes('文件引用')));
+  const raw = Core.parseCurl("curl http://x.test --data-raw '@notfile'");
+  assert.deepStrictEqual(raw.warnings, []);
+});
+
+test("-H 'Accept:' removes the header, -H 'X-Empty;' sends it empty", () => {
+  const { state } = Core.parseCurl("curl http://x.test -H 'Accept:' -H 'X-Empty;'");
+  const req = Core.buildRequest(state);
+  assert.ok(!req.headers.some(([k]) => k === 'Accept'));
+  assert.ok(req.headers.some(([k, v]) => k === 'X-Empty' && v === ''));
+});

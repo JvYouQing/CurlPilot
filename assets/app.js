@@ -214,7 +214,16 @@ function collectFromUi() {
 function applyState(next) {
   state = Object.assign(Core.emptyState(), next);
   state.auth = Object.assign(Core.emptyState().auth, next.auth || {});
-  $('methodSelect').value = state.method || 'GET';
+  const methodSelect = $('methodSelect');
+  const method = (state.method || 'GET').toUpperCase();
+  if (![...methodSelect.options].some((o) => o.value === method)) {
+    // custom methods from cURL (e.g. PURGE) need an option, otherwise
+    // setting .value silently clears the select and sends GET instead
+    const opt = document.createElement('option');
+    opt.textContent = method;
+    methodSelect.appendChild(opt);
+  }
+  methodSelect.value = method;
   updateMethodColor();
   $('urlInput').value = state.url || '';
   ['params', 'headers', 'urlencodedFields', 'formFields'].forEach(renderKv);
@@ -544,8 +553,8 @@ function renderHistory() {
     div.className = 'history-item';
     const time = new Date(item.time).toLocaleString('zh-CN', { hour12: false });
     div.innerHTML =
-      '<span class="h-method">' + escapeHtml(item.state.method) + '</span>' +
-      '<span class="h-url">' + escapeHtml(item.state.url) + '</span>' +
+      '<div class="h-row"><span class="h-method">' + escapeHtml(item.state.method) + '</span>' +
+      '<span class="h-url" title="' + escapeHtml(item.state.url) + '">' + escapeHtml(item.state.url) + '</span></div>' +
       '<div class="h-time">' + escapeHtml(time) +
       (item.status ? ' · ' + item.status : ' · 失败') + '</div>';
     const actions = document.createElement('span');
@@ -676,8 +685,8 @@ function renderSaved() {
     div.className = 'history-item';
     div.innerHTML =
       '<div class="h-name">' + escapeHtml(item.name) + '</div>' +
-      '<span class="h-method">' + escapeHtml(item.state.method) + '</span>' +
-      '<span class="h-url">' + escapeHtml(item.state.url) + '</span>';
+      '<div class="h-row"><span class="h-method">' + escapeHtml(item.state.method) + '</span>' +
+      '<span class="h-url" title="' + escapeHtml(item.state.url) + '">' + escapeHtml(item.state.url) + '</span></div>';
     const actions = document.createElement('span');
     actions.className = 'h-actions';
     const rename = document.createElement('button');

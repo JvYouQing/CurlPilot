@@ -159,7 +159,6 @@
     let method = '';
     let url = '';
     const dataParts = [];
-    let dataIsUrlencode = false;
     let forceGet = false;
     let jsonFlag = false;
     const formFields = [];
@@ -176,7 +175,8 @@
       }
       const key = raw.slice(0, idx).trim();
       const value = raw.slice(idx + 1).trim();
-      if (key) state.headers.push({ key, value, enabled: true });
+      // curl: -H 'Accept:' removes the header, -H 'Accept;' sends it empty
+      if (key) state.headers.push({ key, value, enabled: value !== '' });
     }
 
     for (let i = 1; i < tokens.length; i++) {
@@ -193,6 +193,13 @@
         warnings.push('参数 ' + tok + ' 缺少值');
         return '';
       };
+
+      // attached short option values, e.g. -XPUT, -H'Accept: x', -d'{"a":1}', -skd'...'
+      const attached = /^-([ksSivLfNqOg]*)([XHdFubAe])([\s\S]+)$/.exec(tok);
+      if (attached && attached[1].split('').every((c) => BOOL_FLAGS_IGNORED.has('-' + c))) {
+        inlineValue = attached[3].replace(/^=/, '');
+        tok = '-' + attached[2];
+      }
 
       // combined short flags, e.g. -skL
       if (/^-[a-zA-Z]{2,}$/.test(tok) && !tok.startsWith('--')) {
@@ -211,13 +218,17 @@
           addHeader(takeValue());
           break;
         case '-d': case '--data': case '--data-raw': case '--data-binary':
-        case '--data-ascii': case '--json':
+        case '--data-ascii': case '--json': {
           if (tok === '--json') jsonFlag = true;
-          dataParts.push(takeValue());
+          const value = takeValue();
+          if (tok !== '--data-raw' && value.startsWith('@')) {
+            warnings.push(tok + ' ' + value + ' 是文件引用，浏览器里读不到该文件，已按字面文本保留，请手动粘贴文件内容');
+          }
+          dataParts.push({ value, urlencode: false });
           break;
+        }
         case '--data-urlencode':
-          dataIsUrlencode = true;
-          dataParts.push(takeValue());
+          dataParts.push({ value: takeValue(), urlencode: true });
           break;
         case '-F': case '--form': case '--form-string': {
           const raw = takeValue();
@@ -319,23 +330,72 @@
       state.bodyType = 'formdata';
       state.formFields = formFields;
     } else if (dataParts.length) {
-      const joined = dataParts.join('&');
+      // --data-urlencode parts are literal name=content: the content may
+      // itself contain & or =, which must be encoded, not split.
+      const urlencodeFields = [];
+      let urlencodeRaw = null;
+      const plainParts = [];
+      dataParts.forEach((part) => {
+        if (!part.urlencode) { plainParts.push(part.value); return; }
+        const eqIdx = part.value.indexOf('=');
+        const atIdx = part.value.indexOf('@');
+        if (atIdx !== -1 && (eqIdx === -1 || atIdx < eqIdx)) {
+          const name = part.value.slice(0, atIdx);
+          warnings.push('--data-urlencode ' + part.value + ' 是文件引用，浏览器里读不到该文件' +
+            (name ? '，已保留字段 ' + name + '，请手动填写内容' : '，已忽略'));
+          if (name) urlencodeFields.push({ key: name, value: '', enabled: true });
+          return;
+        }
+        if (eqIdx > 0) {
+          urlencodeFields.push({
+            key: part.value.slice(0, eqIdx),
+            value: part.value.slice(eqIdx + 1),
+            enabled: true
+          });
+        } else {
+          const content = eqIdx === 0 ? part.value.slice(1) : part.value;
+          urlencodeRaw = (urlencodeRaw === null ? '' : urlencodeRaw + '&') +
+            encodeURIComponent(content).replace(/%20/g, '+');
+        }
+      });
+      const joined = plainParts.join('&');
       if (forceGet) {
         // -G: data becomes query string
         const extra = new URLSearchParams(joined);
         extra.forEach((value, key) => state.params.push({ key, value, enabled: true }));
+        urlencodeFields.forEach((f) => state.params.push({ key: f.key, value: f.value, enabled: true }));
         try {
           const u = new URL(state.url);
           extra.forEach((value, key) => u.searchParams.append(key, value));
+          urlencodeFields.forEach((f) => u.searchParams.append(f.key, f.value));
           state.url = u.toString();
+          if (urlencodeRaw) {
+            state.url += (state.url.includes('?') ? '&' : '?') + urlencodeRaw;
+          }
         } catch (e) { /* ignore */ }
-      } else if (dataIsUrlencode || /application\/x-www-form-urlencoded/i.test(contentType)) {
-        state.bodyType = 'urlencoded';
-        const sp = new URLSearchParams(joined.replace(/^=/, ''));
-        sp.forEach((value, key) => state.urlencodedFields.push({ key, value, enabled: true }));
-        if (!state.urlencodedFields.length && joined) {
+      } else if (urlencodeFields.length || urlencodeRaw !== null ||
+          /application\/x-www-form-urlencoded/i.test(contentType)) {
+        const fields = urlencodeFields.slice();
+        if (joined) {
+          new URLSearchParams(joined.replace(/^=/, '')).forEach((value, key) => {
+            fields.push({ key, value, enabled: true });
+          });
+        }
+        if (urlencodeRaw !== null && !fields.length) {
           state.bodyType = 'raw';
-          state.bodyText = joined;
+          state.bodyText = urlencodeRaw;
+          state.rawContentType = 'application/x-www-form-urlencoded';
+        } else {
+          if (urlencodeRaw !== null) {
+            warnings.push('--data-urlencode 的无名字内容已作为字段值保留，发送时形式与 curl 略有不同');
+            fields.push({ key: '', value: decodeURIComponent(urlencodeRaw.replace(/\+/g, ' ')), enabled: true });
+          }
+          state.bodyType = 'urlencoded';
+          state.urlencodedFields = fields;
+          if (!fields.length && joined) {
+            state.bodyType = 'raw';
+            state.bodyText = joined;
+          }
         }
       } else if (jsonFlag || /application\/json|\+json/i.test(contentType) || looksLikeJson(joined)) {
         state.bodyType = 'json';
