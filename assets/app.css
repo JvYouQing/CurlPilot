@@ -93,7 +93,7 @@ body {
 .history-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 10px; }
 .history-list { overflow-y: auto; flex: 1; }
 .history-item {
-  padding: 8px; border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px 62px 8px 8px; border: 1px solid var(--border); border-radius: 6px;
   margin-bottom: 8px; cursor: pointer; position: relative;
 }
 .history-item:hover { border-color: var(--blue); }
@@ -104,8 +104,11 @@ body {
   position: absolute; top: 4px; right: 6px; border: none; background: none;
   color: var(--muted); cursor: pointer; font-size: 14px;
 }
-.history-item .h-name { font-weight: 700; word-break: break-all; padding-right: 44px; }
-.history-item .h-actions { position: absolute; top: 4px; right: 6px; display: flex; gap: 2px; }
+.history-item .h-name { font-weight: 700; word-break: break-all; }
+.history-item .h-actions {
+  position: absolute; top: 4px; right: 6px; display: flex; gap: 2px;
+  background: #fff; border-radius: 5px; padding: 1px 2px;
+}
 .history-item .h-act {
   border: none; background: none; color: var(--muted); cursor: pointer;
   font-size: 12px; padding: 2px 3px;
@@ -192,8 +195,8 @@ body {
 .response-card .tabs { margin-top: 10px; }
 .response-body {
   margin-top: 12px; background: #0f172a; color: #e2e8f0; border-radius: 8px;
-  padding: 14px 16px; min-height: 220px; max-height: 60vh; overflow: auto;
-  font-family: Consolas, monospace; font-size: 13px; line-height: 1.6;
+  padding: 10px 12px 10px 16px; min-height: 140px; max-height: 60vh; overflow: auto;
+  font-family: Consolas, monospace; font-size: 13px; line-height: 1.5;
   white-space: pre-wrap; word-break: break-word;
 }
 .response-empty { color: #94a3b8; margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
@@ -205,11 +208,11 @@ body {
 .jt-node { display: inline-block; vertical-align: top; }
 .jt-toggle {
   cursor: pointer; color: #94a3b8; user-select: none;
-  display: inline-block; width: 16px; margin-left: -16px; font-size: 11px;
+  display: inline-block; width: 14px; margin-left: -14px; font-size: 10px;
 }
 .jt-toggle:hover { color: #e2e8f0; }
-.jt-children { margin-left: 2px; padding-left: 18px; border-left: 1px solid #1e293b; }
-.jt-entry { padding-left: 16px; }
+.jt-children { padding-left: 14px; }
+.jt-entry { padding-left: 0; }
 .jt-summary { color: #94a3b8; }
 .jt-count { color: #64748b; font-size: 12px; }
 .jt-node.collapsed > .jt-children, .jt-node.collapsed > .jt-close { display: none; }

@@ -448,25 +448,26 @@ function setStatus(kind, meta) {
 }
 
 /* foldable JSON tree for the response body */
-function renderJsonNode(value, comma) {
+function renderJsonNode(value, comma, label) {
   comma = comma || '';
-  if (value === null) return '<span class="j-null">null</span>' + comma;
-  if (typeof value === 'string') return '<span class="j-str">' + escapeHtml(JSON.stringify(value)) + '</span>' + comma;
-  if (typeof value === 'number') return '<span class="j-num">' + value + '</span>' + comma;
-  if (typeof value === 'boolean') return '<span class="j-bool">' + value + '</span>' + comma;
+  label = label || '';
+  if (value === null) return label + '<span class="j-null">null</span>' + comma;
+  if (typeof value === 'string') return label + '<span class="j-str">' + escapeHtml(JSON.stringify(value)) + '</span>' + comma;
+  if (typeof value === 'number') return label + '<span class="j-num">' + value + '</span>' + comma;
+  if (typeof value === 'boolean') return label + '<span class="j-bool">' + value + '</span>' + comma;
   const isArray = Array.isArray(value);
   const keys = isArray ? value.map((_, i) => i) : Object.keys(value);
   const open = isArray ? '[' : '{';
   const close = isArray ? ']' : '}';
-  if (!keys.length) return open + close + comma;
+  if (!keys.length) return label + open + close + comma;
   const countText = isArray ? keys.length + ' 项' : keys.length + ' 个字段';
   const entries = keys.map((key, i) => {
     const childComma = i < keys.length - 1 ? ',' : '';
-    const label = isArray ? '' : '<span class="j-key">' + escapeHtml(JSON.stringify(key)) + '</span>: ';
-    return '<div class="jt-entry">' + label + renderJsonNode(value[key], childComma) + '</div>';
+    const childLabel = isArray ? '' : '<span class="j-key">' + escapeHtml(JSON.stringify(key)) + '</span>: ';
+    return '<div class="jt-entry">' + renderJsonNode(value[key], childComma, childLabel) + '</div>';
   }).join('');
   return '<span class="jt-node">' +
-    '<span class="jt-toggle" title="折叠/展开">▼</span>' + open +
+    '<span class="jt-toggle" title="折叠/展开">▼</span>' + label + open +
     '<span class="jt-summary" hidden> … ' + close + comma +
     ' <span class="jt-count">' + countText + '</span></span>' +
     '<div class="jt-children">' + entries + '</div>' +
