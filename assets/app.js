@@ -163,9 +163,10 @@ function updateCounts() {
   $('headersCount').textContent = headers;
   $('headersCount').hidden = headers === 0;
   // Hoppscotch-style green dot on Body/Auth tabs when they hold a value
-  const fieldHas = (list) => list.some((i) => i.enabled && (i.key !== '' || i.value !== ''));
+  // dot means "will actually be sent": a field with only a value and no key is dropped by buildRequest
+  const fieldHas = (list) => list.some((i) => i.enabled && i.key !== '');
   let bodyHas = false;
-  if (state.bodyType === 'json' || state.bodyType === 'raw') bodyHas = $('bodyText').value.trim() !== '';
+  if (state.bodyType === 'json' || state.bodyType === 'raw') bodyHas = $('bodyText').value !== '';
   else if (state.bodyType === 'urlencoded') bodyHas = fieldHas(state.urlencodedFields);
   else if (state.bodyType === 'formdata') bodyHas = fieldHas(state.formFields);
   $('bodyDot').hidden = !bodyHas;
@@ -173,7 +174,7 @@ function updateCounts() {
   let authHas = false;
   if (authType === 'bearer') authHas = $('authToken').value.trim() !== '';
   else if (authType === 'basic') authHas = $('authUsername').value !== '' || $('authPassword').value !== '';
-  else if (authType === 'apikey') authHas = $('apiKeyValue').value.trim() !== '';
+  else if (authType === 'apikey') authHas = $('apiKeyName').value.trim() !== '' && $('apiKeyValue').value.trim() !== '';
   $('authDot').hidden = !authHas;
 }
 

@@ -75,6 +75,19 @@
             i += 4;
             continue;
           }
+          // bash $'...' unicode escapes, e.g. Firefox copy-as-cURL: \u5927 -> 大
+          if ((next === 'u' || next === 'U')) {
+            const digits = next === 'u' ? 4 : 8;
+            const hex = text.slice(i + 2, i + 2 + digits);
+            if (new RegExp('^[0-9a-fA-F]{' + digits + '}$').test(hex)) {
+              cur += String.fromCodePoint(parseInt(hex, 16));
+              i += 2 + digits;
+              continue;
+            }
+            cur += '\\' + next;
+            i += 2;
+            continue;
+          }
           cur += (next in map) ? map[next] : next;
           i += 2;
           continue;
@@ -135,7 +148,7 @@
     '--progress-bar', '--http1.1', '--http2', '--http3', '-g', '--globoff',
     '--no-buffer', '-N', '--raw', '--path-as-is', '-q', '--disable',
     '--remote-name', '-O', '--create-dirs', '--anyauth', '--basic',
-    '--digest', '--negotiate', '--ntlm', '-0', '--http1.0'
+    '-0', '--http1.0'
   ]);
 
   function looksLikeJson(s) {
@@ -253,6 +266,13 @@
           state.auth.password = c === -1 ? '' : raw.slice(c + 1);
           break;
         }
+        case '--oauth2-bearer':
+          state.auth.type = 'bearer';
+          state.auth.token = takeValue().trim();
+          break;
+        case '--digest': case '--ntlm': case '--negotiate':
+          warnings.push(tok + ' 认证浏览器里不支持，-u 账号密码会按 Basic 发送，服务端可能拒绝');
+          break;
         case '-b': case '--cookie': {
           const raw = takeValue();
           if (raw && !raw.includes('=') && !raw.includes(';')) {
@@ -440,7 +460,7 @@
         u.search = '';
         enabledParams.forEach((p) => u.searchParams.append(p.key, p.value));
       }
-      if (auth.type === 'apikey' && auth.apiKeyIn === 'query' && auth.apiKeyName) {
+      if (auth.type === 'apikey' && auth.apiKeyIn === 'query' && auth.apiKeyName && String(auth.apiKeyValue || '').trim() !== '') {
         u.searchParams.set(auth.apiKeyName, auth.apiKeyValue || '');
       }
       url = u.toString();
@@ -452,19 +472,31 @@
       .filter((h) => h.enabled && h.key.trim() !== '')
       .map((h) => [h.key.trim(), h.value]);
 
+    headers.forEach(([k, v]) => {
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(k)) {
+        throw new Error('请求头名称不合法: ' + k + '（名称里不能有空格或冒号）');
+      }
+      if (/[\r\n\0]/.test(String(v))) {
+        throw new Error('请求头 ' + k + ' 的值里不能有换行');
+      }
+    });
+
     const setHeader = (key, value) => {
       headers = headers.filter(([k]) => k.toLowerCase() !== key.toLowerCase());
       headers.push([key, value]);
     };
     const hasHeader = (key) => headers.some(([k]) => k.toLowerCase() === key.toLowerCase());
 
-    if (auth.type === 'bearer' && auth.token) {
+    if (auth.type === 'bearer' && String(auth.token || '').trim() !== '') {
       setHeader('Authorization', 'Bearer ' + auth.token.trim());
     } else if (auth.type === 'basic' && (auth.username || auth.password)) {
       const raw = (auth.username || '') + ':' + (auth.password || '');
       setHeader('Authorization', 'Basic ' + btoa(unescape(encodeURIComponent(raw))));
-    } else if (auth.type === 'apikey' && auth.apiKeyIn !== 'query' && auth.apiKeyName) {
-      setHeader(auth.apiKeyName, auth.apiKeyValue || '');
+    } else if (auth.type === 'apikey' && auth.apiKeyIn !== 'query' && auth.apiKeyName && String(auth.apiKeyValue || '').trim() !== '') {
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(auth.apiKeyName.trim())) {
+        throw new Error('API Key 名称不合法: ' + auth.apiKeyName + '（名称里不能有空格或冒号）');
+      }
+      setHeader(auth.apiKeyName.trim(), auth.apiKeyValue || '');
     }
 
     let body = { kind: 'none' };

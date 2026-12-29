@@ -161,3 +161,51 @@ test("-H 'Accept:' removes the header, -H 'X-Empty;' sends it empty", () => {
   assert.ok(!req.headers.some(([k]) => k === 'Accept'));
   assert.ok(req.headers.some(([k, v]) => k === 'X-Empty' && v === ''));
 });
+
+test('--oauth2-bearer fills the Bearer auth tab', () => {
+  const { state, warnings } = Core.parseCurl('curl https://example.com --oauth2-bearer tok-9');
+  assert.strictEqual(state.auth.type, 'bearer');
+  assert.strictEqual(state.auth.token, 'tok-9');
+  assert.deepStrictEqual(warnings, []);
+  const eq = Core.parseCurl('curl https://example.com --oauth2-bearer=tok-10');
+  assert.strictEqual(eq.state.auth.token, 'tok-10');
+});
+
+test('--digest warns instead of silently sending Basic', () => {
+  const { state, warnings } = Core.parseCurl('curl --digest -u admin:secret https://example.com');
+  assert.strictEqual(state.auth.type, 'basic');
+  assert.ok(warnings.some((w) => w.includes('--digest')));
+});
+
+test('empty API key value / whitespace bearer token send no auth header', () => {
+  const s = Core.emptyState();
+  s.url = 'https://example.com';
+  s.auth = { type: 'apikey', apiKeyName: 'X-API-Key', apiKeyValue: '', apiKeyIn: 'header' };
+  assert.ok(!Core.buildRequest(s).headers.some(([k]) => k === 'X-API-Key'));
+  s.auth.apiKeyIn = 'query';
+  assert.ok(!Core.buildRequest(s).url.includes('X-API-Key'));
+  s.auth = { type: 'bearer', token: '   ' };
+  assert.ok(!Core.buildRequest(s).headers.some(([k]) => k === 'Authorization'));
+  s.auth = { type: 'apikey', apiKeyName: '', apiKeyValue: 'secret', apiKeyIn: 'header' };
+  assert.deepStrictEqual(Core.buildRequest(s).headers, []);
+});
+
+test('invalid header name is a clear error, not a silent no-op', () => {
+  const s = Core.emptyState();
+  s.url = 'https://example.com';
+  s.headers = [{ key: 'Bad Header', value: 'x', enabled: true }];
+  assert.throws(() => Core.buildRequest(s), /请求头名称不合法/);
+  s.headers = [{ key: 'X-Ok', value: 'a\r\nInjected: 1', enabled: true }];
+  assert.throws(() => Core.buildRequest(s), /换行/);
+});
+
+test("bash $'...' unicode escapes decode to characters (Firefox copy as cURL)", () => {
+  const cmd = "curl 'http://example.com/api' -X POST -H 'Content-Type: application/json' " +
+    "--data-raw $'{\"accountName\":\"\\u5927\\u9ea6\\u7535\\u5b50\",\"emoji\":\"\\U0001F600\"}'";
+  const { state } = Core.parseCurl(cmd);
+  assert.strictEqual(JSON.parse(state.bodyText).accountName, '大麦电子');
+  assert.strictEqual(JSON.parse(state.bodyText).emoji, '\u{1F600}');
+  // plain single-quoted JSON keeps its \u escape for JSON.parse to handle
+  const plain = Core.parseCurl("curl 'http://example.com' --data-raw '{\"n\":\"\\u5927\"}'");
+  assert.strictEqual(JSON.parse(plain.state.bodyText).n, '大');
+});
