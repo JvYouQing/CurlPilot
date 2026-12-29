@@ -25,11 +25,28 @@ const store = {
     return Promise.resolve(out);
   },
   set(obj) {
-    if (window.chrome && chrome.storage && chrome.storage.local) {
-      return chrome.storage.local.set(obj);
+    // Never throw / reject into callers: a quota failure while saving
+    // history must not turn a successful send into a reported failure,
+    // and a rejected chrome.storage promise must not go unhandled.
+    // Tell the user instead (throttled: draft saves fire while typing).
+    let result;
+    try {
+      if (window.chrome && chrome.storage && chrome.storage.local) {
+        result = chrome.storage.local.set(obj);
+      } else {
+        Object.entries(obj).forEach(([k, v]) => localStorage.setItem('curlpilot:' + k, JSON.stringify(v)));
+        result = Promise.resolve();
+      }
+    } catch (e) {
+      result = Promise.reject(e);
     }
-    Object.entries(obj).forEach(([k, v]) => localStorage.setItem('curlpilot:' + k, JSON.stringify(v)));
-    return Promise.resolve();
+    return Promise.resolve(result).catch((e) => {
+      const now = Date.now();
+      if (now - (store._lastErrorToast || 0) > 10000) {
+        store._lastErrorToast = now;
+        toast('本地保存失败（历史/已保存/草稿可能没存上）: ' + e.message, 5200);
+      }
+    });
   }
 };
 
@@ -226,8 +243,7 @@ function collectFromUi() {
 }
 
 function applyState(next) {
-  state = Object.assign(Core.emptyState(), next);
-  state.auth = Object.assign(Core.emptyState().auth, next.auth || {});
+  state = Core.normalizeState(next);
   const methodSelect = $('methodSelect');
   const method = (state.method || 'GET').toUpperCase();
   if (![...methodSelect.options].some((o) => o.value === method)) {
@@ -245,7 +261,16 @@ function applyState(next) {
     r.checked = r.value === state.bodyType;
   });
   $('bodyText').value = state.bodyText || '';
-  $('rawContentType').value = state.rawContentType || 'text/plain';
+  const rawSelect = $('rawContentType');
+  if (![...rawSelect.options].some((o) => o.value === state.rawContentType)) {
+    // imported/restored Raw types (text/csv, application/vnd.* ...) are
+    // not in the fixed list; without an option the select silently
+    // clears and the next collect/send downgrades it to text/plain
+    const opt = document.createElement('option');
+    opt.textContent = state.rawContentType;
+    rawSelect.appendChild(opt);
+  }
+  rawSelect.value = state.rawContentType;
   updateBodyVisibility();
   validateJson();
   $('authType').value = state.auth.type;
@@ -531,13 +556,25 @@ function renderResponse() {
   } else {
     const text = lastResponse.text;
     if (!text) { box.innerHTML = '<span class="response-empty">(空响应)</span>'; return; }
-    if (text.length < 1024 * 1024) {
+    if (text.length < 1024 * 1024 && !Core.hasLossyJsonNumber(text)) {
       try {
         box.innerHTML = renderJsonNode(JSON.parse(text), '');
         $('expandAllBtn').hidden = false;
         $('collapseAllBtn').hidden = false;
         return;
-      } catch (e) { /* not json */ }
+      } catch (e) {
+        // Not JSON, or nested too deeply for the recursive tree
+        // renderer (RangeError): fall through to the raw text instead
+        // of letting renderResponse throw into sendRequest's catch,
+        // which would report a successful response as a failure.
+      }
+    } else if (text.length < 1024 * 1024 && Core.hasLossyJsonNumber(text)) {
+      // e.g. a snowflake ID: JSON.parse would round it in the tree.
+      // Show the exact original text; copying already used it as-is.
+      try {
+        JSON.parse(text);
+        $('responseMeta').textContent += ' · 含超出 JS 安全整数的数字，已显示原文避免精度丢失';
+      } catch (e) { /* not json, plain text below */ }
     }
     box.textContent = text;
   }
@@ -867,9 +904,13 @@ function init() {
   $('copyCurlBtn').addEventListener('click', async () => {
     collectFromUi();
     try {
+      const warnings = Core.buildRequest(state).warnings;
       const text = Core.buildCurl(state);
       await navigator.clipboard.writeText(text);
-      toast('已复制为 cURL');
+      // e.g. GET with a Body: the exported cURL drops it (as the
+      // browser send would) — say so instead of copying silently
+      toast(warnings.length ? '已复制为 cURL。注意: ' + warnings.join('；') : '已复制为 cURL',
+        warnings.length ? 5200 : 2600);
     } catch (e) {
       toast('复制失败: ' + e.message, 4000);
     }
@@ -944,15 +985,29 @@ function init() {
   });
 
   store.get(['draft', 'history', 'savedRequests', 'withCookies']).then((data) => {
-    historyItems = Array.isArray(data.history) ? data.history : [];
-    savedItems = Array.isArray(data.savedRequests) ? data.savedRequests : [];
+    // Drop entries whose shape is broken (older version / corrupted
+    // storage) instead of letting renderHistory/renderSaved throw and
+    // take the whole init down; enforce the 50 cap on load too.
+    const validEntry = (i) => i && typeof i === 'object' && i.state && typeof i.state === 'object';
+    historyItems = (Array.isArray(data.history) ? data.history : [])
+      .filter(validEntry).slice(0, 50);
+    savedItems = (Array.isArray(data.savedRequests) ? data.savedRequests : [])
+      .filter((i) => validEntry(i) && typeof i.name === 'string');
     renderHistory();
     renderSaved();
     $('withCookies').checked = !!data.withCookies;
     $('historyPanel').hidden = false; // sidebar shown by default, on the history tab
     setSideTab('history');
-    if (data.draft && (data.draft.url || data.draft.bodyText)) applyState(data.draft);
-    else applyState(Core.emptyState());
+    const draft = Core.normalizeState(data.draft);
+    const kvHas = (list) => list.some((i) => i.key !== '' || i.value !== '');
+    const draftHasContent = draft.url || draft.bodyText || draft.method !== 'GET' ||
+      draft.bodyType !== 'none' || kvHas(draft.params) || kvHas(draft.headers) ||
+      kvHas(draft.urlencodedFields) || kvHas(draft.formFields) ||
+      draft.auth.type !== 'none' || draft.auth.token || draft.auth.username ||
+      draft.auth.apiKeyValue;
+    // A draft holding only headers/fields/auth (URL not typed yet) is
+    // still the user's work; the old url/bodyText-only check dropped it.
+    applyState(draftHasContent ? draft : Core.emptyState());
   }).catch(() => applyState(Core.emptyState()));
 }
 

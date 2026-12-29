@@ -28,6 +28,74 @@
     };
   }
 
+  /* Coerce a persisted/restored state (draft, history, saved) into the
+   * shape the UI expects. Stored data may come from an older version or
+   * be corrupted; without this a single bad field (e.g. params not an
+   * array) breaks rendering on every load. Unknown values fall back to
+   * defaults, valid values (incl. disabled rows and custom methods) are
+   * preserved. */
+  function normalizeState(input) {
+    const state = emptyState();
+    if (!input || typeof input !== 'object') return state;
+    const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+    const kvList = (v) => (Array.isArray(v) ? v : [])
+      .filter((i) => i && typeof i === 'object')
+      .map((i) => ({ key: str(i.key), value: str(i.value), enabled: i.enabled !== false }));
+    state.method = str(input.method).trim().toUpperCase() || 'GET';
+    state.url = str(input.url);
+    state.params = kvList(input.params);
+    state.headers = kvList(input.headers);
+    state.urlencodedFields = kvList(input.urlencodedFields);
+    state.formFields = kvList(input.formFields);
+    if (['none', 'json', 'urlencoded', 'formdata', 'raw'].includes(input.bodyType)) {
+      state.bodyType = input.bodyType;
+    }
+    state.bodyText = str(input.bodyText);
+    state.rawContentType = str(input.rawContentType) || 'text/plain';
+    const auth = (input.auth && typeof input.auth === 'object') ? input.auth : {};
+    if (['none', 'bearer', 'basic', 'apikey'].includes(auth.type)) state.auth.type = auth.type;
+    state.auth.token = str(auth.token);
+    state.auth.username = str(auth.username);
+    state.auth.password = str(auth.password);
+    state.auth.apiKeyName = str(auth.apiKeyName) || 'X-API-Key';
+    state.auth.apiKeyValue = str(auth.apiKeyValue);
+    state.auth.apiKeyIn = auth.apiKeyIn === 'query' ? 'query' : 'header';
+    return state;
+  }
+
+  /* True when JSON text contains a number that JSON.parse would display
+   * wrongly: integers beyond Number.MAX_SAFE_INTEGER (e.g. snowflake
+   * IDs), overflow to Infinity, or underflow to 0. Numbers inside
+   * strings do not count. The response viewer falls back to the raw
+   * text for such payloads instead of showing a mangled tree. */
+  function hasLossyJsonNumber(text) {
+    const s = String(text || '');
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === '"') {
+        i++;
+        while (i < s.length && s[i] !== '"') { if (s[i] === '\\') i++; i++; }
+        i++;
+        continue;
+      }
+      if (ch === '-' || (ch >= '0' && ch <= '9')) {
+        const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(s.slice(i));
+        if (m) {
+          const token = m[0];
+          const value = Number(token);
+          if (!Number.isFinite(value)) return true;
+          if (/^-?\d+$/.test(token) && !Number.isSafeInteger(value)) return true;
+          if (value === 0 && /[1-9]/.test(token)) return true; // underflow, e.g. 1e-400
+          i += token.length;
+          continue;
+        }
+      }
+      i++;
+    }
+    return false;
+  }
+
   /* ---------------- shell tokeniser ---------------- */
 
   function tokenize(input) {
@@ -249,6 +317,12 @@
           if (eqIdx === -1) { warnings.push('无法解析的表单字段: ' + raw); break; }
           const key = raw.slice(0, eqIdx);
           let value = raw.slice(eqIdx + 1);
+          // --form-string takes the value literally: a leading @ and
+          // ';type=' have no special meaning (buildCurl exports it).
+          if (tok === '--form-string') {
+            formFields.push({ key, value, enabled: true });
+            break;
+          }
           const semi = value.indexOf(';');
           if (value.startsWith('@')) {
             warnings.push('表单字段 ' + key + ' 是文件上传 (' + value + ')，浏览器里需要重新选择文件，第一版先按文本发送');
@@ -319,6 +393,7 @@
       const u = new URL(url);
       u.searchParams.forEach((value, key) => {
         state.params.push({ key, value, enabled: true });
+        if (key === '') warnings.push('URL 里有无名字的参数 (=' + value + ')，发送时会被丢弃');
       });
     } catch (e) { /* keep url as typed */ }
 
@@ -417,6 +492,13 @@
             state.bodyText = joined;
           }
         }
+      } else if (contentType && !jsonFlag && !/application\/json|\+json/i.test(contentType)) {
+        // An explicit non-JSON Content-Type wins over shape guessing:
+        // raw text 'a=1&b=2' sent as text/plain (or text/csv etc.) must
+        // not come back as form fields, nor '{"a":1}' as a JSON body.
+        state.bodyType = 'raw';
+        state.bodyText = joined;
+        state.rawContentType = contentType.split(';')[0].trim();
       } else if (jsonFlag || /application\/json|\+json/i.test(contentType) || looksLikeJson(joined)) {
         state.bodyType = 'json';
         state.bodyText = joined;
@@ -509,7 +591,14 @@
       }
     } else if (type === 'urlencoded') {
       const fields = (state.urlencodedFields || []).filter((f) => f.enabled && f.key !== '');
-      if (fields.length) body = { kind: 'urlencoded', fields };
+      if (fields.length) {
+        body = { kind: 'urlencoded', fields };
+        // fetch(URLSearchParams) and curl --data-raw both send this
+        // Content-Type by default; stating it explicitly keeps the
+        // exported cURL re-importable as fields (a Chinese field name
+        // percent-encodes to %E5... which otherwise looks like raw text).
+        if (!hasHeader('Content-Type')) setHeader('Content-Type', 'application/x-www-form-urlencoded');
+      }
     } else if (type === 'formdata') {
       const fields = (state.formFields || []).filter((f) => f.enabled && f.key !== '');
       if (fields.length) body = { kind: 'formdata', fields };
@@ -543,7 +632,8 @@
     if (req.method !== 'GET') parts.push('-X', req.method);
     parts.push(shellQuote(req.url));
     req.headers.forEach(([k, v]) => {
-      parts.push('-H', shellQuote(k + ': ' + v));
+      // curl: -H 'X-Empty;' sends an empty header, -H 'X-Empty: ' removes it
+      parts.push('-H', shellQuote(v === '' ? k + ';' : k + ': ' + v));
     });
     if (req.body.kind === 'text') {
       parts.push('--data-raw', shellQuote(req.body.text));
@@ -553,12 +643,22 @@
         .join('&');
       parts.push('--data-raw', shellQuote(text));
     } else if (req.body.kind === 'formdata') {
-      req.body.fields.forEach((f) => parts.push('-F', shellQuote(f.key + '=' + f.value)));
+      req.body.fields.forEach((f) => {
+        if (f.key.includes('=')) {
+          throw new Error('表单字段名「' + f.key + '」含 =，cURL 的 --form-string 无法表达这个字段名，请改名后再复制');
+        }
+        // --form-string: value is literal, so '@...' is not a file and
+        // ';type=...' inside the value is not truncated by curl.
+        parts.push('--form-string', shellQuote(f.key + '=' + f.value));
+      });
     }
     return parts.join(' \\\n  ');
   }
 
-  const api = { emptyState, tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson };
+  const api = {
+    emptyState, normalizeState, hasLossyJsonNumber,
+    tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.CurlPilotCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

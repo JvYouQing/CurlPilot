@@ -209,3 +209,136 @@ test("bash $'...' unicode escapes decode to characters (Firefox copy as cURL)", 
   const plain = Core.parseCurl("curl 'http://example.com' --data-raw '{\"n\":\"\\u5927\"}'");
   assert.strictEqual(JSON.parse(plain.state.bodyText).n, '大');
 });
+
+/* ---- v1.1.6: copy-as-cURL roundtrip / persistence / response audit ---- */
+
+test('roundtrip: empty header value survives export -> import', () => {
+  const s = Core.emptyState();
+  s.url = 'https://example.com';
+  s.headers = [{ key: 'X-Empty', value: '', enabled: true }];
+  const curl = Core.buildCurl(s);
+  assert.ok(curl.includes("'X-Empty;'"));
+  const { state } = Core.parseCurl(curl);
+  assert.deepStrictEqual(state.headers, [{ key: 'X-Empty', value: '', enabled: true }]);
+  assert.ok(Core.buildRequest(state).headers.some(([k, v]) => k === 'X-Empty' && v === ''));
+});
+
+test('roundtrip: urlencoded Chinese/special field names stay fields', () => {
+  const s = Core.emptyState();
+  s.method = 'POST';
+  s.url = 'https://example.com/submit';
+  s.bodyType = 'urlencoded';
+  s.urlencodedFields = [
+    { key: '姓名', value: '张 三', enabled: true },
+    { key: 'a b', value: 'x&y=z', enabled: true },
+    { key: 'plus', value: 'a+b', enabled: true }
+  ];
+  const req = Core.buildRequest(s);
+  assert.ok(req.headers.some(([k, v]) => k === 'Content-Type' && v === 'application/x-www-form-urlencoded'));
+  const { state } = Core.parseCurl(Core.buildCurl(s));
+  assert.strictEqual(state.bodyType, 'urlencoded');
+  assert.deepStrictEqual(state.urlencodedFields, s.urlencodedFields);
+});
+
+test('roundtrip: form-data values with @ and ;type= are literal', () => {
+  const s = Core.emptyState();
+  s.method = 'POST';
+  s.url = 'https://example.com/upload';
+  s.bodyType = 'formdata';
+  s.formFields = [
+    { key: 'note', value: '@home', enabled: true },
+    { key: 'desc', value: 'a;type=text/plain', enabled: true },
+    { key: 'f', value: 'x;filename=y.txt', enabled: true }
+  ];
+  const curl = Core.buildCurl(s);
+  assert.ok(curl.includes('--form-string'));
+  const { state, warnings } = Core.parseCurl(curl);
+  assert.deepStrictEqual(state.formFields, s.formFields);
+  assert.deepStrictEqual(warnings, []);
+  // plain -F keeps curl semantics: @ is a file, ;type= is metadata
+  const plain = Core.parseCurl("curl https://example.com -F 'desc=a;type=text/plain'");
+  assert.strictEqual(plain.state.formFields[0].value, 'a');
+});
+
+test('export: form field name containing = is a clear error, not mangled', () => {
+  const s = Core.emptyState();
+  s.method = 'POST';
+  s.url = 'https://example.com';
+  s.bodyType = 'formdata';
+  s.formFields = [{ key: 'a=b', value: 'v', enabled: true }];
+  assert.throws(() => Core.buildCurl(s), /含 =/);
+});
+
+test('import: explicit non-JSON Content-Type beats body shape guessing', () => {
+  const raw = Core.parseCurl(
+    "curl https://example.com -H 'Content-Type: text/plain' --data-raw 'a=1&b=2'").state;
+  assert.strictEqual(raw.bodyType, 'raw');
+  assert.strictEqual(raw.bodyText, 'a=1&b=2');
+  assert.strictEqual(raw.rawContentType, 'text/plain');
+  const csv = Core.parseCurl(
+    "curl https://example.com -H 'Content-Type: text/csv' --data-raw 'a=1'").state;
+  assert.strictEqual(csv.bodyType, 'raw');
+  assert.strictEqual(csv.rawContentType, 'text/csv');
+  const jsonLike = Core.parseCurl(
+    "curl https://example.com -H 'Content-Type: text/plain' --data-raw '{\"a\":1}'").state;
+  assert.strictEqual(jsonLike.bodyType, 'raw');
+  // no Content-Type: shape guessing still applies
+  assert.strictEqual(Core.parseCurl("curl https://example.com -d 'a=1'").state.bodyType, 'urlencoded');
+  assert.strictEqual(Core.parseCurl("curl https://example.com --data-raw '{\"a\":1}'").state.bodyType, 'json');
+});
+
+test('roundtrip: raw body a=1&b=2 as text/plain stays raw', () => {
+  const s = Core.emptyState();
+  s.method = 'POST';
+  s.url = 'https://example.com';
+  s.bodyType = 'raw';
+  s.rawContentType = 'text/plain';
+  s.bodyText = 'a=1&b=2';
+  const { state } = Core.parseCurl(Core.buildCurl(s));
+  assert.strictEqual(state.bodyType, 'raw');
+  assert.strictEqual(state.bodyText, 'a=1&b=2');
+});
+
+test('import: nameless query param warns instead of vanishing silently', () => {
+  const { warnings } = Core.parseCurl("curl 'https://example.com/?=v&a=1'");
+  assert.ok(warnings.some((w) => w.includes('无名字的参数')));
+});
+
+test('normalizeState: corrupted stored state coerces to a usable shape', () => {
+  const s = Core.normalizeState({
+    method: 'purge', url: 123, params: 'oops',
+    headers: [{ key: 'X-A', value: 1 }, null, { key: 'X-Off', value: '2', enabled: false }],
+    bodyType: 'bogus', bodyText: null, rawContentType: '',
+    auth: 'nope'
+  });
+  assert.strictEqual(s.method, 'PURGE');
+  assert.strictEqual(s.url, '123');
+  assert.deepStrictEqual(s.params, []);
+  assert.deepStrictEqual(s.headers, [
+    { key: 'X-A', value: '1', enabled: true },
+    { key: 'X-Off', value: '2', enabled: false }
+  ]);
+  assert.strictEqual(s.bodyType, 'none');
+  assert.strictEqual(s.rawContentType, 'text/plain');
+  assert.strictEqual(s.auth.type, 'none');
+  assert.deepStrictEqual(Core.normalizeState(null), Core.emptyState());
+  const kept = Core.normalizeState({
+    method: 'POST', bodyType: 'formdata',
+    formFields: [{ key: 'f', value: 'v', enabled: false }],
+    auth: { type: 'apikey', apiKeyName: 'X-K', apiKeyValue: 'v', apiKeyIn: 'query' }
+  });
+  assert.strictEqual(kept.bodyType, 'formdata');
+  assert.deepStrictEqual(kept.formFields, [{ key: 'f', value: 'v', enabled: false }]);
+  assert.strictEqual(kept.auth.apiKeyIn, 'query');
+});
+
+test('hasLossyJsonNumber: snowflake/overflow flagged, strings and normal numbers not', () => {
+  assert.strictEqual(Core.hasLossyJsonNumber('{"id":9007199254740993}'), true);
+  assert.strictEqual(Core.hasLossyJsonNumber('{"id":1234567890123456789}'), true);
+  assert.strictEqual(Core.hasLossyJsonNumber('{"big":1e400}'), true);
+  assert.strictEqual(Core.hasLossyJsonNumber('{"small":1e-400}'), true);
+  assert.strictEqual(Core.hasLossyJsonNumber('{"id":"9007199254740993"}'), false);
+  assert.strictEqual(Core.hasLossyJsonNumber('{"a":1,"b":1.5,"c":1e10,"d":-0,"e":9007199254740991}'), false);
+  assert.strictEqual(Core.hasLossyJsonNumber('{"s":"a\\"9007199254740993","n":2}'), false);
+  assert.strictEqual(Core.hasLossyJsonNumber('not json 123'), false);
+});
