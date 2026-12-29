@@ -162,6 +162,19 @@ function updateCounts() {
   $('paramsCount').hidden = params === 0;
   $('headersCount').textContent = headers;
   $('headersCount').hidden = headers === 0;
+  // Hoppscotch-style green dot on Body/Auth tabs when they hold a value
+  const fieldHas = (list) => list.some((i) => i.enabled && (i.key !== '' || i.value !== ''));
+  let bodyHas = false;
+  if (state.bodyType === 'json' || state.bodyType === 'raw') bodyHas = $('bodyText').value.trim() !== '';
+  else if (state.bodyType === 'urlencoded') bodyHas = fieldHas(state.urlencodedFields);
+  else if (state.bodyType === 'formdata') bodyHas = fieldHas(state.formFields);
+  $('bodyDot').hidden = !bodyHas;
+  const authType = $('authType').value;
+  let authHas = false;
+  if (authType === 'bearer') authHas = $('authToken').value.trim() !== '';
+  else if (authType === 'basic') authHas = $('authUsername').value !== '' || $('authPassword').value !== '';
+  else if (authType === 'apikey') authHas = $('apiKeyValue').value.trim() !== '';
+  $('authDot').hidden = !authHas;
 }
 
 /* ---------- URL <-> Params sync ---------- */
@@ -242,6 +255,7 @@ function applyState(next) {
   $('apiKeyValue').value = state.auth.apiKeyValue || '';
   $('apiKeyIn').value = state.auth.apiKeyIn || 'header';
   updateAuthVisibility();
+  updateCounts();
   saveDraft();
 }
 
@@ -804,10 +818,11 @@ function init() {
       state.bodyType = radio.value;
       updateBodyVisibility();
       validateJson();
+      updateCounts();
       saveDraft();
     });
   });
-  $('bodyText').addEventListener('input', () => { validateJson(); saveDraft(); });
+  $('bodyText').addEventListener('input', () => { validateJson(); updateCounts(); saveDraft(); });
   $('rawContentType').addEventListener('change', saveDraft);
   $('formatJsonBtn').addEventListener('click', () => {
     try {
@@ -819,9 +834,9 @@ function init() {
     }
   });
 
-  $('authType').addEventListener('change', () => { updateAuthVisibility(); saveDraft(); });
+  $('authType').addEventListener('change', () => { updateAuthVisibility(); updateCounts(); saveDraft(); });
   ['authToken', 'authUsername', 'authPassword', 'apiKeyName', 'apiKeyValue', 'apiKeyIn']
-    .forEach((id) => $(id).addEventListener('input', saveDraft));
+    .forEach((id) => $(id).addEventListener('input', () => { updateCounts(); saveDraft(); }));
   $('withCookies').addEventListener('change', saveDraft);
 
   $('importCurlBtn').addEventListener('click', () => {

@@ -151,6 +151,11 @@ body {
 .tab.active { color: var(--blue); font-weight: 600; border-bottom-color: var(--blue); }
 .tab-count { background: #e2e8f0; border-radius: 999px; padding: 0 7px; font-size: 12px; color: #334155; }
 .tab-count[hidden] { display: none; }
+.tab-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: #22c55e; margin-left: 5px; vertical-align: 2px;
+}
+.tab-dot[hidden] { display: none; }
 .tab-panel { padding-top: 12px; }
 
 .kv-table { width: 100%; border-collapse: collapse; }
