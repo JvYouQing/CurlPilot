@@ -21,7 +21,7 @@
 
 ## 安装（开发者模式）
 
-1. 下载 Release 里的 `CurlPilot-vX.Y.Z.zip` 并解压（或克隆本仓库后运行 `python3 tools/make_icons.py` 生成图标）
+1. 下载 `CurlPilot.zip` 并解压，或直接克隆本仓库（图标已在仓库 `icons/` 里，克隆后可直接加载；若图标缺失，运行 `python3 tools/make_icons.py` 生成）
 2. 打开 Chrome `chrome://extensions`（Edge 为 `edge://extensions`）
 3. 打开右上角「开发者模式」
 4. 点「加载已解压的扩展程序」，选择解压后的文件夹
