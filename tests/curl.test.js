@@ -493,3 +493,26 @@ test('response: charset honoured (GBK), unknown charset falls back, binary types
   assert.strictEqual(Core.isBinaryContentType('text/html'), false);
   assert.strictEqual(Core.isBinaryContentType(''), false);
 });
+
+test('formdata: any manual Content-Type is removed so boundary survives', () => {
+  const s = Core.emptyState();
+  s.method = 'POST'; s.url = 'http://localhost:8080/upload';
+  s.bodyType = 'formdata';
+  s.formFields = [{ key: 'name', value: '张三', enabled: true }];
+  s.headers = [{ key: 'Content-Type', value: 'application/json', enabled: true }];
+  const req = Core.buildRequest(s);
+  assert.ok(!req.headers.some(([k]) => k.toLowerCase() === 'content-type'));
+  assert.ok(req.warnings.some((w) => w.includes('boundary')));
+});
+
+test('content-disposition filename: RFC 5987 Chinese name', () => {
+  assert.strictEqual(
+    Core.parseContentDispositionFilename(
+      "attachment; filename*=UTF-8''%E6%8A%A5%E8%A1%A8.xlsx"),
+    '报表.xlsx');
+  assert.strictEqual(
+    Core.parseContentDispositionFilename('attachment; filename="a/b\\\\c.pdf"'),
+    'abc.pdf');
+  assert.strictEqual(Core.parseContentDispositionFilename(''), '');
+  assert.strictEqual(Core.parseContentDispositionFilename('inline'), '');
+});

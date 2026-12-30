@@ -12,7 +12,7 @@
     <img class="brand-icon" src="icons/icon48.png" alt="">
     <span class="brand-name">CurlPilot</span>
     <span class="brand-sub">API 调试助手</span>
-    <span class="version" id="versionBadge">v1.1.8</span>
+    <span class="version" id="versionBadge">v1.2.0</span>
   </div>
   <div class="topbar-actions">
     <button id="saveRequestBtn" class="btn btn-top btn-top-primary" type="button">
@@ -242,6 +242,22 @@
     <p class="modal-error" id="saveError" hidden></p>
     <div class="modal-actions">
       <button class="btn btn-primary" id="saveConfirmBtn" type="button">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="pasteConfirmModal" hidden>
+  <div class="modal modal-small">
+    <div class="modal-head">
+      <span>检测到 cURL 命令</span>
+      <button class="btn btn-mini" id="pasteCancelBtn" type="button">关闭</button>
+    </div>
+    <p class="paste-confirm-text">是否导入并填充到当前请求？确认后会覆盖现在填写的内容。</p>
+    <div class="paste-preview" id="pastePreview"></div>
+    <p class="modal-error" id="pasteWarnings" hidden></p>
+    <div class="modal-actions paste-actions">
+      <button class="btn" id="pasteDismissBtn" type="button">取消</button>
+      <button class="btn btn-primary" id="pasteConfirmBtn" type="button">导入填充</button>
     </div>
   </div>
 </div>

@@ -249,6 +249,13 @@ body {
 }
 .modal-error { color: var(--red); margin: 10px 0 0; }
 .modal-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
+.paste-confirm-text { margin: 0 0 10px; }
+.paste-preview {
+  background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px 12px; font-family: Consolas, monospace; font-size: 13px;
+  line-height: 1.55; word-break: break-all;
+}
+.paste-actions { gap: 10px; }
 
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);

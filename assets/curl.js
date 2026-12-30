@@ -137,6 +137,32 @@
       /^application\/(octet-stream|pdf|zip|x-zip-compressed|gzip|x-gzip|wasm|msword|vnd\.|x-msdownload)/.test(ct);
   }
 
+
+  /* Filename from a Content-Disposition header, e.g.
+   * attachment; filename*=UTF-8''%E6%8A%A5%E8%A1%A8.xlsx
+   * Returns '' when the header carries no usable filename. Path
+   * separators are stripped so a server-supplied name cannot turn
+   * into a path. */
+  function parseContentDispositionFilename(headerValue) {
+    const value = String(headerValue || '');
+    let name = '';
+    const star = /filename\*\s*=\s*([^;]+)/i.exec(value);
+    if (star) {
+      const raw = star[1].trim().replace(/^"|"$/g, '');
+      const m = /^[^']*'[^']*'([\s\S]*)$/.exec(raw); // charset'lang'encoded
+      try { name = decodeURIComponent(m ? m[1] : raw); } catch (e) { name = m ? m[1] : raw; }
+    } else {
+      const plain = /filename\s*=\s*("(?:\\.|[^"\\])*"|[^;]*)/i.exec(value);
+      if (plain) {
+        name = plain[1].trim();
+        if (name.startsWith('"')) {
+          try { name = JSON.parse(name); } catch (e) { name = name.replace(/^"|"$/g, ''); }
+        }
+      }
+    }
+    return name.replace(/[\\/\0-\x1f]/g, '').trim();
+  }
+
   /* ---------------- shell tokeniser ---------------- */
 
   function tokenize(input) {
@@ -743,13 +769,13 @@
     } else if (type === 'formdata') {
       const fields = (state.formFields || []).filter((f) => f.enabled && f.key !== '');
       if (fields.length) body = { kind: 'formdata', fields };
-      // browser sets multipart boundary itself; a manual Content-Type would break it
+      // The browser must generate the multipart boundary itself. ANY
+      // manual Content-Type (not just multipart/*) overrides the
+      // FormData header in fetch(), so the body goes out without a
+      // boundary and the server cannot parse the form at all.
       if (hasHeader('Content-Type')) {
-        const ct = headers.find(([k]) => k.toLowerCase() === 'content-type')[1];
-        if (/multipart\/form-data/i.test(ct)) {
-          headers = headers.filter(([k]) => k.toLowerCase() !== 'content-type');
-          warnings.push('已移除手动填写的 multipart Content-Type，由浏览器自动生成 boundary');
-        }
+        headers = headers.filter(([k]) => k.toLowerCase() !== 'content-type');
+        warnings.push('已移除手动填写的 Content-Type：form-data 需由浏览器自动生成 boundary，手动填写会让服务端解析不了表单');
       }
     }
 
@@ -845,7 +871,7 @@
 
   const api = {
     emptyState, normalizeState, hasLossyJsonNumber,
-    decodeResponseText, isBinaryContentType,
+    decodeResponseText, isBinaryContentType, parseContentDispositionFilename,
     tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

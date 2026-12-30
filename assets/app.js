@@ -352,6 +352,32 @@ function looksLikeCurl(text) {
   return /^\s*[$>]?\s*curl(\.exe)?\s/i.test(text || '');
 }
 
+// Pasting a cURL asks first instead of silently overwriting the current
+// request; the bottom toast alone was too easy to miss.
+let pendingPaste = null;
+function confirmPasteCurl(text) {
+  let parsed;
+  try {
+    parsed = Core.parseCurl(text);
+  } catch (e) {
+    toast('导入失败: ' + e.message, 4000);
+    return;
+  }
+  pendingPaste = parsed;
+  $('pastePreview').textContent =
+    (parsed.state.method || 'GET') + ' ' + (parsed.state.url || '(无 URL)');
+  const warn = $('pasteWarnings');
+  warn.textContent = parsed.warnings.length ? '注意: ' + parsed.warnings.join('；') : '';
+  warn.hidden = !parsed.warnings.length;
+  $('pasteConfirmModal').hidden = false;
+  $('pasteConfirmBtn').focus();
+}
+
+function closePasteConfirm() {
+  pendingPaste = null;
+  $('pasteConfirmModal').hidden = true;
+}
+
 /* ---------- sending ---------- */
 const FORBIDDEN_HEADERS = new Set([
   'cookie', 'referer', 'origin', 'user-agent', 'host', 'content-length',
@@ -370,6 +396,9 @@ async function sendRequest() {
     return;
   }
   collectFromUi();
+  // Snapshot now: history must record what was sent, not whatever
+  // the user edits in the form while the request is in flight.
+  const sentSnapshot = JSON.parse(JSON.stringify(state));
   let req;
   try {
     req = Core.buildRequest(state);
@@ -471,13 +500,14 @@ async function sendRequest() {
       binary: Core.isBinaryContentType(contentType),
       headers,
       contentType,
+      contentDisposition: resp.headers.get('content-disposition') || '',
       elapsed,
       size: bytes.length,
       requestUrl: fetchUrl,
       finalUrl: resp.url
     };
     renderResponse();
-    addHistory(resp.status);
+    addHistory(resp.status, sentSnapshot);
   } catch (e) {
     const elapsed = Math.round(performance.now() - started);
     lastResponse = null;
@@ -493,7 +523,7 @@ async function sendRequest() {
     $('expandAllBtn').hidden = true;
     $('collapseAllBtn').hidden = true;
     $('downloadResponseBtn').disabled = true;
-    addHistory(0);
+    addHistory(0, sentSnapshot);
   } finally {
     clearTimeout(timeout);
     abortController = null;
@@ -621,12 +651,12 @@ function renderResponse() {
 }
 
 /* ---------- history ---------- */
-function addHistory(status) {
-  collectFromUi();
+function addHistory(status, snapshot) {
+  if (!snapshot) { collectFromUi(); snapshot = JSON.parse(JSON.stringify(state)); }
   historyItems.unshift({
     time: Date.now(),
     status,
-    state: JSON.parse(JSON.stringify(state))
+    state: snapshot
   });
   historyItems = historyItems.slice(0, 50);
   store.set({ history: historyItems });
@@ -835,14 +865,14 @@ function init() {
     const text = (e.clipboardData || window.clipboardData).getData('text');
     if (looksLikeCurl(text)) {
       e.preventDefault();
-      importCurl(text);
+      confirmPasteCurl(text);
     }
   });
   document.addEventListener('paste', (e) => {
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     const text = (e.clipboardData || window.clipboardData).getData('text');
-    if (looksLikeCurl(text)) importCurl(text);
+    if (looksLikeCurl(text)) confirmPasteCurl(text);
   });
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') sendRequest();
@@ -851,8 +881,12 @@ function init() {
   $('sendBtn').addEventListener('click', sendRequest);
   $('resetBtn').addEventListener('click', () => {
     collectFromUi();
+    const kvAny = (list) => list.some((i) => i.key || i.value);
     const hasContent = state.url || state.bodyText ||
-      state.params.some((p) => p.key) || state.headers.some((h) => h.key);
+      kvAny(state.params) || kvAny(state.headers) ||
+      kvAny(state.urlencodedFields) || kvAny(state.formFields) ||
+      state.auth.token || state.auth.username || state.auth.password ||
+      state.auth.apiKeyValue;
     if (hasContent && !confirm('清空当前请求的所有内容？')) return;
     applyState(Core.emptyState());
     lastResponse = null;
@@ -903,6 +937,13 @@ function init() {
   $('bodyText').addEventListener('input', () => { validateJson(); updateCounts(); saveDraft(); });
   $('rawContentType').addEventListener('change', saveDraft);
   $('formatJsonBtn').addEventListener('click', () => {
+    // JSON.parse/stringify would silently round a snowflake ID
+    // (9007199254740993 -> ...992) or turn 1e400 into null; keep
+    // the original text instead of formatting it into wrong data.
+    if (Core.hasLossyJsonNumber($('bodyText').value)) {
+      toast('含超出 JS 安全整数的数字（如雪花 ID），格式化会改掉数值，已保持原文', 5200);
+      return;
+    }
     try {
       $('bodyText').value = JSON.stringify(JSON.parse($('bodyText').value), null, 2);
       validateJson();
@@ -939,6 +980,22 @@ function init() {
       $('importError').textContent = '解析失败: ' + e.message;
       $('importError').hidden = false;
     }
+  });
+
+  $('pasteConfirmBtn').addEventListener('click', () => {
+    if (!pendingPaste) { closePasteConfirm(); return; }
+    const { state: parsed } = pendingPaste;
+    closePasteConfirm();
+    applyState(parsed);
+    toast('已导入 cURL，参数已填好');
+  });
+  $('pasteCancelBtn').addEventListener('click', closePasteConfirm);
+  $('pasteDismissBtn').addEventListener('click', closePasteConfirm);
+  $('pasteConfirmModal').addEventListener('click', (e) => {
+    if (e.target === $('pasteConfirmModal')) closePasteConfirm();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('pasteConfirmModal').hidden) closePasteConfirm();
   });
 
   $('copyCurlBtn').addEventListener('click', async () => {
@@ -985,7 +1042,7 @@ function init() {
       { type: lastResponse.contentType || 'text/plain' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'response.' + ext;
+    a.download = Core.parseContentDispositionFilename(lastResponse.contentDisposition) || ('response.' + ext);
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
@@ -1055,7 +1112,7 @@ function init() {
     const draftHasContent = draft.url || draft.bodyText || draft.method !== 'GET' ||
       draft.bodyType !== 'none' || kvHas(draft.params) || kvHas(draft.headers) ||
       kvHas(draft.urlencodedFields) || kvHas(draft.formFields) ||
-      draft.auth.type !== 'none' || draft.auth.token || draft.auth.username ||
+      draft.auth.type !== 'none' || draft.auth.token || draft.auth.username || draft.auth.password ||
       draft.auth.apiKeyValue;
     // A draft holding only headers/fields/auth (URL not typed yet) is
     // still the user's work; the old url/bodyText-only check dropped it.
