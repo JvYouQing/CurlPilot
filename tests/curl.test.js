@@ -342,3 +342,154 @@ test('hasLossyJsonNumber: snowflake/overflow flagged, strings and normal numbers
   assert.strictEqual(Core.hasLossyJsonNumber('{"s":"a\\"9007199254740993","n":2}'), false);
   assert.strictEqual(Core.hasLossyJsonNumber('not json 123'), false);
 });
+
+/* ---- v1.1.7: URL/auth conflicts, import combos, response decoding ---- */
+
+test('import: URL userinfo becomes Basic auth instead of a fetch() refusal', () => {
+  const { state, warnings } = Core.parseCurl("curl 'http://admin:p%40ss@127.0.0.1:8080/api?x=1'");
+  assert.strictEqual(state.url, 'http://127.0.0.1:8080/api?x=1');
+  assert.strictEqual(state.auth.type, 'basic');
+  assert.strictEqual(state.auth.username, 'admin');
+  assert.strictEqual(state.auth.password, 'p@ss');
+  assert.deepStrictEqual(warnings, []);
+  const req = Core.buildRequest(state);
+  assert.ok(!req.url.includes('@'));
+  assert.ok(req.headers.some(([k, v]) =>
+    k === 'Authorization' && v === 'Basic ' + Buffer.from('admin:p@ss').toString('base64')));
+  // manually typed userinfo is converted at build time too
+  const s = Core.emptyState();
+  s.url = 'http://admin:secret@example.com/api';
+  const req2 = Core.buildRequest(s);
+  assert.strictEqual(req2.url, 'http://example.com/api');
+  assert.ok(req2.headers.some(([k]) => k === 'Authorization'));
+  // existing auth wins, userinfo ignored with a warning
+  s.auth.type = 'bearer'; s.auth.token = 'tok';
+  const req3 = Core.buildRequest(s);
+  assert.ok(req3.headers.some(([k, v]) => k === 'Authorization' && v === 'Bearer tok'));
+  assert.ok(req3.warnings.some((w) => w.includes('URL 里带了账号密码')));
+});
+
+test('build: Chinese header value / newline in token is a clear error, not a dead send button', () => {
+  const s = Core.emptyState();
+  s.url = 'https://example.com';
+  s.headers = [{ key: 'X-Name', value: '张三', enabled: true }];
+  assert.throws(() => Core.buildRequest(s), /无法发送的字符/);
+  const s2 = Core.emptyState();
+  s2.url = 'https://example.com';
+  s2.auth.type = 'bearer'; s2.auth.token = 'abc\ndef';
+  assert.throws(() => Core.buildRequest(s2), /换行/);
+  const s3 = Core.emptyState();
+  s3.url = 'https://example.com';
+  s3.auth.type = 'apikey'; s3.auth.apiKeyName = 'X-Key'; s3.auth.apiKeyValue = '值';
+  assert.throws(() => Core.buildRequest(s3), /无法发送的字符/);
+  const s4 = Core.emptyState();
+  s4.url = 'https://example.com'; s4.method = 'GE T';
+  assert.throws(() => Core.buildRequest(s4), /请求方法不合法/);
+});
+
+test('build: Auth tab overriding a manual header warns instead of silently winning', () => {
+  const s = Core.emptyState();
+  s.url = 'https://example.com';
+  s.headers = [{ key: 'Authorization', value: 'Token manual', enabled: true }];
+  s.auth.type = 'bearer'; s.auth.token = 'tab';
+  const req = Core.buildRequest(s);
+  assert.deepStrictEqual(req.headers, [['Authorization', 'Bearer tab']]);
+  assert.ok(req.warnings.some((w) => w.includes('手动填写的 Authorization')));
+  // same value: no warning noise
+  s.headers = [{ key: 'Authorization', value: 'Bearer tab', enabled: true }];
+  assert.deepStrictEqual(Core.buildRequest(s).warnings, []);
+  // API key query replacing existing same-name params warns; name/value trimmed
+  const s2 = Core.emptyState();
+  s2.url = 'https://example.com/?api_key=old&x=1';
+  s2.params = [
+    { key: 'api_key', value: 'old', enabled: true },
+    { key: 'x', value: '1', enabled: true }
+  ];
+  s2.auth.type = 'apikey'; s2.auth.apiKeyName = ' api_key ';
+  s2.auth.apiKeyValue = ' new '; s2.auth.apiKeyIn = 'query';
+  const req2 = Core.buildRequest(s2);
+  assert.strictEqual(req2.url, 'https://example.com/?api_key=new&x=1');
+  assert.ok(req2.warnings.some((w) => w.includes('同名参数 api_key')));
+});
+
+test('build: duplicate Cookie headers merge with "; ", other duplicates warn', () => {
+  const { state } = Core.parseCurl("curl https://example.com -b 'a=1' -H 'Cookie: b=2'");
+  const req = Core.buildRequest(state);
+  assert.deepStrictEqual(req.headers.filter(([k]) => k === 'Cookie'), [['Cookie', 'a=1; b=2']]);
+  assert.ok(req.warnings.some((w) => w.includes('Cookie 请求头已合并')));
+  const s = Core.emptyState();
+  s.url = 'https://example.com';
+  s.headers = [
+    { key: 'X-A', value: '1', enabled: true },
+    { key: 'x-a', value: '2', enabled: true }
+  ];
+  assert.ok(Core.buildRequest(s).warnings.some((w) => w.includes('重复填写')));
+});
+
+test('restore: query only in URL survives (params recovered, trailing row keeps query)', () => {
+  const s = Core.normalizeState({ url: 'https://example.com/list?page=2&size=20', params: [] });
+  assert.deepStrictEqual(s.params, [
+    { key: 'page', value: '2', enabled: true },
+    { key: 'size', value: '20', enabled: true }
+  ]);
+  // even without recovery, a lone trailing empty row must not wipe the query
+  const s2 = Core.emptyState();
+  s2.url = 'https://example.com/list?page=2';
+  s2.params = [{ key: '', value: '', enabled: true }];
+  assert.strictEqual(Core.buildRequest(s2).url, 'https://example.com/list?page=2');
+});
+
+test('import: -G with -F stays POST multipart; -G moves -d to query and keeps -F body', () => {
+  const only = Core.parseCurl("curl -G -F 'a=1' https://example.com/up").state;
+  assert.strictEqual(only.method, 'POST');
+  assert.strictEqual(only.bodyType, 'formdata');
+  const both = Core.parseCurl("curl -G -d 'q=1' -F 'a=2' https://example.com/up");
+  assert.strictEqual(both.state.method, 'POST');
+  assert.strictEqual(both.state.bodyType, 'formdata');
+  assert.deepStrictEqual(both.state.params, [{ key: 'q', value: '1', enabled: true }]);
+  assert.ok(both.state.url.includes('q=1'));
+  assert.deepStrictEqual(both.warnings, []);
+  // without -G the -d content cannot coexist with -F: warn, do not drop silently
+  const clash = Core.parseCurl("curl -d 'q=1' -F 'a=2' https://example.com/up");
+  assert.strictEqual(clash.state.bodyType, 'formdata');
+  assert.ok(clash.warnings.some((w) => w.includes('-d 内容已丢弃')));
+});
+
+test('import: -T / -K / proxy / client-cert warn instead of silently sending something else', () => {
+  assert.ok(Core.parseCurl('curl -T data.json https://example.com/up')
+    .warnings.some((w) => w.includes('文件上传已忽略')));
+  assert.ok(Core.parseCurl('curl -K cfg.txt https://example.com/')
+    .warnings.some((w) => w.includes('配置文件已忽略')));
+  assert.ok(Core.parseCurl('curl -x http://127.0.0.1:7890 https://example.com/')
+    .warnings.some((w) => w.includes('代理参数已忽略')));
+  assert.ok(Core.parseCurl('curl --cert client.pem https://example.com/')
+    .warnings.some((w) => w.includes('客户端证书参数已忽略')));
+});
+
+test('import: unexpanded $VAR / %VAR% warns; OData $filter and $schema stay quiet', () => {
+  const a = Core.parseCurl('curl https://example.com -H "Authorization: Bearer $TOKEN"');
+  assert.ok(a.warnings.some((w) => w.includes('环境变量 $TOKEN')));
+  const b = Core.parseCurl('curl "https://example.com/${ID}/x" -H "Authorization: Bearer %TOKEN%"');
+  assert.ok(b.warnings.some((w) => w.includes('${ID}') && w.includes('%TOKEN%')));
+  const c = Core.parseCurl("curl 'https://example.com/odata?$filter=name eq 1&$top=5'");
+  assert.deepStrictEqual(c.warnings, []);
+  const d = Core.parseCurl(
+    "curl https://example.com -H 'Content-Type: application/json' --data-raw '{\"$schema\":\"x\"}'");
+  assert.deepStrictEqual(d.warnings, []);
+});
+
+test('response: charset honoured (GBK), unknown charset falls back, binary types detected', () => {
+  const gbk = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]); // 中文
+  const decoded = Core.decodeResponseText(gbk, 'application/json; charset=gbk');
+  assert.strictEqual(decoded.text, '中文');
+  assert.strictEqual(decoded.charset, 'gbk');
+  assert.strictEqual(Core.decodeResponseText(gbk, 'text/plain; charset=bogus-xyz').charset, 'utf-8');
+  assert.strictEqual(Core.decodeResponseText(new TextEncoder().encode('hi'), '').text, 'hi');
+  assert.strictEqual(Core.isBinaryContentType('image/png'), true);
+  assert.strictEqual(Core.isBinaryContentType('application/octet-stream'), true);
+  assert.strictEqual(Core.isBinaryContentType('application/pdf'), true);
+  assert.strictEqual(Core.isBinaryContentType('application/json; charset=utf-8'), false);
+  assert.strictEqual(Core.isBinaryContentType('application/vnd.api+json'), false);
+  assert.strictEqual(Core.isBinaryContentType('text/html'), false);
+  assert.strictEqual(Core.isBinaryContentType(''), false);
+});

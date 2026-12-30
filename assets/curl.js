@@ -44,6 +44,17 @@
     state.method = str(input.method).trim().toUpperCase() || 'GET';
     state.url = str(input.url);
     state.params = kvList(input.params);
+    if (!state.params.length && state.url) {
+      // Older saved states may carry the query only in the URL. Without
+      // this the Params tab shows empty while the URL shows a query,
+      // and the first param edit (or the trailing empty row the UI
+      // adds) silently wipes that query on send.
+      try {
+        new URL(state.url).searchParams.forEach((value, key) => {
+          state.params.push({ key, value, enabled: true });
+        });
+      } catch (e) { /* url as typed, nothing to recover */ }
+    }
     state.headers = kvList(input.headers);
     state.urlencodedFields = kvList(input.urlencodedFields);
     state.formFields = kvList(input.formFields);
@@ -94,6 +105,36 @@
       i++;
     }
     return false;
+  }
+
+  /* Decode a response body honouring the charset in Content-Type.
+   * resp.text() always decodes as UTF-8, which turns a GBK-encoded
+   * intranet response into mojibake (and copying/downloading that
+   * text corrupts it further). Unknown charset labels fall back to
+   * UTF-8 instead of throwing. */
+  function decodeResponseText(bytes, contentType) {
+    const m = /charset\s*=\s*"?([^";\s]+)"?/i.exec(contentType || '');
+    if (m) {
+      try {
+        const decoder = new TextDecoder(m[1]);
+        return { text: decoder.decode(bytes), charset: decoder.encoding };
+      } catch (e) { /* unknown label: fall through to UTF-8 */ }
+    }
+    return { text: new TextDecoder('utf-8').decode(bytes), charset: 'utf-8' };
+  }
+
+  /* Content types whose body is not displayable text. Showing the
+   * UTF-8-decoded bytes is garbage, and downloading that text instead
+   * of the original bytes corrupts the file. */
+  function isBinaryContentType(contentType) {
+    const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+    if (!ct) return false;
+    if (/^text\//.test(ct) || /\+(json|xml)$/.test(ct) ||
+        /^application\/(json|xml|javascript|x-www-form-urlencoded)$/.test(ct)) {
+      return false;
+    }
+    return /^(image\/|audio\/|video\/|font\/)/.test(ct) ||
+      /^application\/(octet-stream|pdf|zip|x-zip-compressed|gzip|x-gzip|wasm|msword|vnd\.|x-msdownload)/.test(ct);
   }
 
   /* ---------------- shell tokeniser ---------------- */
@@ -219,6 +260,23 @@
     '-0', '--http1.0'
   ]);
 
+  /* Ignored flags that change where/what is sent. Silently dropping
+   * them sends a different request than the pasted command (direct
+   * instead of via proxy, GET with no body instead of a file upload,
+   * none of the config file's parameters), so warn instead. */
+  const CONSEQUENTIAL_FLAGS = {
+    '-T': '-T 文件上传已忽略：浏览器里读不到该文件，方法也不会自动变成 PUT，请手动改方法并把文件内容粘贴到 Body',
+    '--upload-file': '--upload-file 文件上传已忽略：浏览器里读不到该文件，方法也不会自动变成 PUT，请手动改方法并把文件内容粘贴到 Body',
+    '-K': '--config 配置文件已忽略：里面的参数没有导入，请把配置内容展开成 cURL 参数再导入',
+    '--config': '--config 配置文件已忽略：里面的参数没有导入，请把配置内容展开成 cURL 参数再导入',
+    '-x': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '--proxy': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '-E': '客户端证书参数已忽略：浏览器里无法使用该证书文件，请求会不带客户端证书发送',
+    '--cert': '客户端证书参数已忽略：浏览器里无法使用该证书文件，请求会不带客户端证书发送',
+    '--key': '客户端证书参数已忽略：浏览器里无法使用该证书文件，请求会不带客户端证书发送',
+    '--cacert': 'CA 证书参数已忽略：HTTPS 校验按浏览器自己的证书信任走'
+  };
+
   function looksLikeJson(s) {
     const t = String(s || '').trim();
     return (t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'));
@@ -235,6 +293,20 @@
     const tokens = tokenize(text);
     if (!tokens.length || !/(^|\/)curl(\.exe)?$/i.test(tokens[0])) {
       throw new Error('不是以 curl 开头的命令');
+    }
+
+    // $TOKEN / ${TOKEN} / %TOKEN% from docs and scripts: the browser
+    // expands nothing, so the literal text would be sent as the token.
+    // Uppercase-only keeps OData $filter/$top and JSON $schema quiet.
+    const envVars = new Set();
+    tokens.slice(1).forEach((tok) => {
+      (tok.match(/\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Z_][A-Z0-9_]*)/g) || [])
+        .forEach((m) => envVars.add(m));
+      (tok.match(/%[A-Z_][A-Z0-9_]*%/g) || []).forEach((m) => envVars.add(m));
+    });
+    if (envVars.size) {
+      warnings.push('检测到未展开的环境变量 ' + [...envVars].join('、') +
+        '，浏览器里不会自动替换，请手动改成真实值再发送');
     }
 
     let method = '';
@@ -370,6 +442,11 @@
           break;
         default:
           if (BOOL_FLAGS_IGNORED.has(tok)) break;
+          if (tok in CONSEQUENTIAL_FLAGS) {
+            takeValue();
+            warnings.push(CONSEQUENTIAL_FLAGS[tok]);
+            break;
+          }
           if (VALUE_FLAGS_IGNORED.has(tok)) { takeValue(); break; }
           if (tok.startsWith('-') && tok !== '-') {
             warnings.push('忽略未识别的参数: ' + tok);
@@ -387,6 +464,27 @@
       warnings.push('URL 没有协议，已补 ' + (isLocal ? 'http://' : 'https://'));
     }
     state.url = url;
+
+    // http://user:pass@host/ — curl turns this into Basic auth, but
+    // fetch() refuses URLs with credentials outright, so move it to
+    // the Auth tab and strip it from the URL.
+    try {
+      const u = new URL(state.url);
+      if (u.username || u.password) {
+        const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+        if (state.auth.type === 'none' &&
+            !state.headers.some((h) => h.key.toLowerCase() === 'authorization')) {
+          state.auth.type = 'basic';
+          state.auth.username = dec(u.username);
+          state.auth.password = dec(u.password);
+        } else {
+          warnings.push('URL 里带了账号密码，但已有 -u/Authorization，已忽略 URL 里的账号密码');
+        }
+        u.username = '';
+        u.password = '';
+        state.url = u.toString();
+      }
+    } catch (e) { /* keep url as typed */ }
 
     // query params from URL
     try {
@@ -421,7 +519,13 @@
 
     const contentType = (state.headers.find((h) => h.key.toLowerCase() === 'content-type') || {}).value || '';
 
-    if (formFields.length) {
+    if (formFields.length && dataParts.length && !forceGet) {
+      // One Body slot in the UI: without -G (which moves -d into the
+      // query) one of the two has to go — say which instead of
+      // dropping the -d content silently.
+      warnings.push('同时有 -d 数据和 -F 表单字段，Body 只能保留一种，已保留表单字段，-d 内容已丢弃');
+    }
+    if (formFields.length && !(forceGet && dataParts.length)) {
       state.bodyType = 'formdata';
       state.formFields = formFields;
     } else if (dataParts.length) {
@@ -468,6 +572,12 @@
             state.url += (state.url.includes('?') ? '&' : '?') + urlencodeRaw;
           }
         } catch (e) { /* ignore */ }
+        // -G only moves -d data into the query; -F fields still form
+        // a multipart body (and still imply POST, see method below).
+        if (formFields.length) {
+          state.bodyType = 'formdata';
+          state.formFields = formFields;
+        }
       } else if (urlencodeFields.length || urlencodeRaw !== null ||
           /application\/x-www-form-urlencoded/i.test(contentType)) {
         const fields = urlencodeFields.slice();
@@ -518,7 +628,9 @@
       }
     }
 
-    state.method = method || (forceGet ? 'GET' : (dataParts.length || formFields.length ? 'POST' : 'GET'));
+    // -F implies POST even with -G; -G alone (or with only -d) is GET.
+    state.method = method ||
+      (formFields.length ? 'POST' : (forceGet ? 'GET' : (dataParts.length ? 'POST' : 'GET')));
     return { state, warnings };
   }
 
@@ -527,6 +639,9 @@
   function buildRequest(state) {
     const warnings = [];
     const method = (state.method || 'GET').toUpperCase();
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) {
+      throw new Error('请求方法不合法: ' + method + '（方法名里不能有空格）');
+    }
     let url = String(state.url || '').trim();
     if (!url) throw new Error('请先填写 URL');
     if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url)) {
@@ -536,14 +651,33 @@
 
     const enabledParams = (state.params || []).filter((p) => p.enabled && p.key !== '');
     const auth = state.auth || { type: 'none' };
+    const apiKeyName = String(auth.apiKeyName || '').trim();
+    const apiKeyValue = String(auth.apiKeyValue || '').trim();
+    let urlUserinfo = null;
     try {
       const u = new URL(url);
-      if ((state.params || []).length) {
+      if (u.username || u.password) {
+        // fetch() refuses credential URLs; handled as Basic below.
+        const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+        urlUserinfo = { username: dec(u.username), password: dec(u.password) };
+        u.username = '';
+        u.password = '';
+      }
+      // Only rebuild the query when a param row actually has a key:
+      // the UI always leaves a trailing empty row, and clearing the
+      // search for that row alone wiped a query that only existed in
+      // the URL (restored older states).
+      if ((state.params || []).some((p) => p.key !== '')) {
         u.search = '';
         enabledParams.forEach((p) => u.searchParams.append(p.key, p.value));
       }
-      if (auth.type === 'apikey' && auth.apiKeyIn === 'query' && auth.apiKeyName && String(auth.apiKeyValue || '').trim() !== '') {
-        u.searchParams.set(auth.apiKeyName, auth.apiKeyValue || '');
+      if (auth.type === 'apikey' && auth.apiKeyIn === 'query' && apiKeyName && apiKeyValue !== '') {
+        const existing = u.searchParams.getAll(apiKeyName);
+        if (existing.some((v) => v !== apiKeyValue)) {
+          warnings.push('Params/URL 里已有的同名参数 ' + apiKeyName +
+            ' 已被 Auth 页的 API Key 覆盖（发送的是 Auth 页的值）');
+        }
+        u.searchParams.set(apiKeyName, apiKeyValue);
       }
       url = u.toString();
     } catch (e) {
@@ -554,31 +688,38 @@
       .filter((h) => h.enabled && h.key.trim() !== '')
       .map((h) => [h.key.trim(), h.value]);
 
-    headers.forEach(([k, v]) => {
-      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(k)) {
-        throw new Error('请求头名称不合法: ' + k + '（名称里不能有空格或冒号）');
+    const setHeader = (key, value, source) => {
+      // A manual header silently replaced by the Auth tab reads as
+      // "my header was ignored"; say so when the values differ.
+      if (source && headers.some(([k, v]) =>
+          k.toLowerCase() === key.toLowerCase() && v !== value)) {
+        warnings.push('Headers 里手动填写的 ' + key + ' 已被' + source +
+          '覆盖（发送的是' + source + '的值）');
       }
-      if (/[\r\n\0]/.test(String(v))) {
-        throw new Error('请求头 ' + k + ' 的值里不能有换行');
-      }
-    });
-
-    const setHeader = (key, value) => {
       headers = headers.filter(([k]) => k.toLowerCase() !== key.toLowerCase());
       headers.push([key, value]);
     };
     const hasHeader = (key) => headers.some(([k]) => k.toLowerCase() === key.toLowerCase());
 
     if (auth.type === 'bearer' && String(auth.token || '').trim() !== '') {
-      setHeader('Authorization', 'Bearer ' + auth.token.trim());
+      setHeader('Authorization', 'Bearer ' + auth.token.trim(), 'Auth 页');
     } else if (auth.type === 'basic' && (auth.username || auth.password)) {
       const raw = (auth.username || '') + ':' + (auth.password || '');
-      setHeader('Authorization', 'Basic ' + btoa(unescape(encodeURIComponent(raw))));
-    } else if (auth.type === 'apikey' && auth.apiKeyIn !== 'query' && auth.apiKeyName && String(auth.apiKeyValue || '').trim() !== '') {
-      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(auth.apiKeyName.trim())) {
+      setHeader('Authorization', 'Basic ' + btoa(unescape(encodeURIComponent(raw))), 'Auth 页');
+    } else if (auth.type === 'apikey' && auth.apiKeyIn !== 'query' && apiKeyName && apiKeyValue !== '') {
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(apiKeyName)) {
         throw new Error('API Key 名称不合法: ' + auth.apiKeyName + '（名称里不能有空格或冒号）');
       }
-      setHeader(auth.apiKeyName.trim(), auth.apiKeyValue || '');
+      setHeader(apiKeyName, apiKeyValue, 'Auth 页');
+    }
+
+    if (urlUserinfo) {
+      if (hasHeader('Authorization')) {
+        warnings.push('URL 里带了账号密码，但已有 Authorization/Auth 设置，已忽略 URL 里的账号密码');
+      } else {
+        const raw = urlUserinfo.username + ':' + urlUserinfo.password;
+        setHeader('Authorization', 'Basic ' + btoa(unescape(encodeURIComponent(raw))));
+      }
     }
 
     let body = { kind: 'none' };
@@ -611,6 +752,53 @@
         }
       }
     }
+
+    // Duplicate header names: fetch() comma-joins them, which is
+    // wrong for Cookie (needs '; ') and ambiguous for the DNR rules
+    // used for forbidden headers. Merge Cookie properly, warn on
+    // the rest instead of letting them combine silently.
+    {
+      const firstIndex = new Map();
+      const merged = [];
+      const dupWarned = new Set();
+      let cookieMerged = false;
+      headers.forEach(([k, v]) => {
+        const lk = k.toLowerCase();
+        if (lk === 'cookie' && firstIndex.has(lk)) {
+          const idx = firstIndex.get(lk);
+          if (v !== '') merged[idx][1] = merged[idx][1] ? merged[idx][1] + '; ' + v : v;
+          cookieMerged = true;
+          return;
+        }
+        if (firstIndex.has(lk) && !dupWarned.has(lk)) {
+          dupWarned.add(lk);
+          warnings.push('请求头 ' + k + ' 重复填写，浏览器发送时会合并成一行（逗号分隔）');
+        }
+        if (!firstIndex.has(lk)) firstIndex.set(lk, merged.length);
+        merged.push([k, v]);
+      });
+      if (cookieMerged) warnings.push('多个 Cookie 请求头已合并为一个（分号分隔）发送');
+      headers = merged;
+    }
+
+    // Validate every header that will be sent, including Auth-tab
+    // generated ones: a Chinese header value or a newline inside a
+    // pasted token makes Headers.append throw in the UI, where it
+    // used to surface as "clicking send does nothing".
+    headers.forEach(([k, v]) => {
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(k)) {
+        throw new Error('请求头名称不合法: ' + k + '（名称里不能有空格或冒号）');
+      }
+      const value = String(v);
+      if (/[\r\n\0]/.test(value)) {
+        throw new Error('请求头 ' + k + ' 的值里不能有换行');
+      }
+      const bad = [...value].find((ch) => ch.codePointAt(0) > 255);
+      if (bad) {
+        throw new Error('请求头 ' + k + ' 的值含有浏览器无法发送的字符「' + bad +
+          '」（请求头只能是 Latin-1 字符，中文等请先 URL 编码或 Base64）');
+      }
+    });
 
     if ((method === 'GET' || method === 'HEAD') && body.kind !== 'none') {
       warnings.push(method + ' 请求不能带 Body，浏览器会丢弃 Body；如需发送请改用 POST/PUT');
@@ -657,6 +845,7 @@
 
   const api = {
     emptyState, normalizeState, hasLossyJsonNumber,
+    decodeResponseText, isBinaryContentType,
     tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

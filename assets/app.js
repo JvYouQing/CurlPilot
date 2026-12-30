@@ -367,10 +367,17 @@ async function sendRequest() {
 
   const fetchHeaders = new Headers();
   const forbidden = [];
-  req.headers.forEach(([k, v]) => {
-    if (FORBIDDEN_HEADERS.has(k.toLowerCase())) forbidden.push([k, v]);
-    else fetchHeaders.append(k, v);
-  });
+  try {
+    req.headers.forEach(([k, v]) => {
+      if (FORBIDDEN_HEADERS.has(k.toLowerCase())) forbidden.push([k, v]);
+      else fetchHeaders.append(k, v);
+    });
+  } catch (e) {
+    // buildRequest validates headers, but never let a Headers throw
+    // escape as an unhandled rejection ("send does nothing").
+    toast('请求头无法发送: ' + e.message, 5200);
+    return;
+  }
 
   let body;
   if (req.body.kind === 'text') body = req.body.text;
@@ -431,18 +438,28 @@ async function sendRequest() {
       cache: 'no-store',
       signal: abortController.signal
     });
-    const text = await resp.text();
+    // Keep the original bytes: resp.text() forces UTF-8 (GBK
+    // responses turn to mojibake) and downloading decoded text
+    // corrupts binary responses. Decode for display per charset,
+    // download the bytes as received.
+    const bytes = new Uint8Array(await resp.arrayBuffer());
     const elapsed = Math.round(performance.now() - started);
     const headers = [];
     resp.headers.forEach((v, k) => headers.push([k, v]));
+    const contentType = resp.headers.get('content-type') || '';
+    const decoded = Core.decodeResponseText(bytes, contentType);
     lastResponse = {
       status: resp.status,
       statusText: resp.statusText,
-      text,
+      text: decoded.text,
+      bytes,
+      charset: decoded.charset,
+      binary: Core.isBinaryContentType(contentType),
       headers,
-      contentType: resp.headers.get('content-type') || '',
+      contentType,
       elapsed,
-      size: new Blob([text]).size,
+      size: bytes.length,
+      requestUrl: fetchUrl,
       finalUrl: resp.url
     };
     renderResponse();
@@ -541,13 +558,22 @@ function renderResponse() {
   if (!lastResponse) return;
   setStatus(lastResponse,
     lastResponse.elapsed + ' ms · ' + formatSize(lastResponse.size) +
-    (lastResponse.finalUrl && lastResponse.finalUrl !== state.url ? ' · 最终地址 ' + lastResponse.finalUrl : ''));
+    (lastResponse.charset && lastResponse.charset !== 'utf-8'
+      ? ' · 已按 ' + lastResponse.charset.toUpperCase() + ' 解码' : '') +
+    // Compare against the URL actually fetched, not the typed text:
+    // 'localhost:8080/api' vs 'http://localhost:8080/api' used to
+    // report a redirect that never happened.
+    (lastResponse.finalUrl && lastResponse.finalUrl !== lastResponse.requestUrl
+      ? ' · 最终地址 ' + lastResponse.finalUrl : ''));
   $('copyResponseBtn').disabled = false;
   $('downloadResponseBtn').disabled = false;
   const box = $('responseBody');
   $('expandAllBtn').hidden = true;
   $('collapseAllBtn').hidden = true;
-  if (responseTab === 'headers') {
+  if (responseTab !== 'headers' && lastResponse.binary) {
+    box.innerHTML = '<span class="response-empty">(二进制响应，共 ' +
+      formatSize(lastResponse.size) + '，点「下载」保存原始内容)</span>';
+  } else if (responseTab === 'headers') {
     box.innerHTML = '<table class="resp-headers">' + lastResponse.headers
       .map(([k, v]) => '<tr><td>' + escapeHtml(k) + '</td><td>' + escapeHtml(v) + '</td></tr>')
       .join('') + '</table>';
@@ -918,6 +944,10 @@ function init() {
 
   $('copyResponseBtn').addEventListener('click', async () => {
     if (!lastResponse) return;
+    if (lastResponse.binary) {
+      toast('二进制响应复制出来会损坏，请用「下载」保存原始内容', 4000);
+      return;
+    }
     try {
       await navigator.clipboard.writeText(lastResponse.text);
       toast('已复制响应内容');
@@ -929,8 +959,16 @@ function init() {
     if (!lastResponse) return;
     const ext = /json/i.test(lastResponse.contentType) ? 'json'
       : /html/i.test(lastResponse.contentType) ? 'html'
-      : /xml/i.test(lastResponse.contentType) ? 'xml' : 'txt';
-    const url = URL.createObjectURL(new Blob([lastResponse.text], { type: lastResponse.contentType || 'text/plain' }));
+      : /xml/i.test(lastResponse.contentType) ? 'xml'
+      : /pdf/i.test(lastResponse.contentType) ? 'pdf'
+      : /zip/i.test(lastResponse.contentType) ? 'zip'
+      : /png/i.test(lastResponse.contentType) ? 'png'
+      : /jpe?g/i.test(lastResponse.contentType) ? 'jpg'
+      : /gif/i.test(lastResponse.contentType) ? 'gif'
+      : lastResponse.binary ? 'bin' : 'txt';
+    const url = URL.createObjectURL(new Blob(
+      [lastResponse.bytes || lastResponse.text],
+      { type: lastResponse.contentType || 'text/plain' }));
     const a = document.createElement('a');
     a.href = url;
     a.download = 'response.' + ext;
