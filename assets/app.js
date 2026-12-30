@@ -84,8 +84,13 @@ const KV_TABLES = {
 function ensureTrailingEmpty(list) {
   const last = list[list.length - 1];
   if (!last || last.key !== '' || last.value !== '') {
-    list.push({ key: '', value: '', enabled: true });
+    list.push({ key: '', value: '', enabled: false });
   }
+}
+
+function kvRowClass(item) {
+  // an empty row is unchecked but not greyed out like a disabled filled row
+  return (!item.enabled && (item.key !== '' || item.value !== '')) ? 'disabled' : '';
 }
 
 function renderKv(listName) {
@@ -94,16 +99,18 @@ function renderKv(listName) {
   ensureTrailingEmpty(list);
   tbody.innerHTML = '';
   list.forEach((item, idx) => {
+    if (item.key === '' && item.value === '') item.enabled = false;
     const tr = document.createElement('tr');
-    if (!item.enabled) tr.className = 'disabled';
+    tr.className = kvRowClass(item);
 
     const tdCheck = document.createElement('td');
     const check = document.createElement('input');
     check.type = 'checkbox';
     check.checked = item.enabled;
     check.addEventListener('change', () => {
+      if (item.key === '' && item.value === '') check.checked = false;
       item.enabled = check.checked;
-      tr.className = item.enabled ? '' : 'disabled';
+      tr.className = kvRowClass(item);
       if (listName === 'params') syncUrlFromParams();
       updateCounts();
       saveDraft();
@@ -118,7 +125,14 @@ function renderKv(listName) {
     keyInput.placeholder = 'Key';
     if (listName === 'headers') keyInput.setAttribute('list', 'headerNames');
     keyInput.addEventListener('input', () => {
+      const prevKey = item.key;
       item.key = keyInput.value;
+      // filling a name auto-enables the row; clearing it auto-disables.
+      // Editing an existing name leaves a manual uncheck untouched.
+      if (prevKey === '' && item.key !== '') item.enabled = true;
+      if (item.key === '') item.enabled = false;
+      check.checked = item.enabled;
+      tr.className = kvRowClass(item);
       if (idx === list.length - 1 && item.key !== '') renderKvKeepFocus(listName, idx, 'key');
       if (listName === 'params') syncUrlFromParams();
       updateCounts();
@@ -869,7 +883,7 @@ function init() {
   document.querySelectorAll('[data-add]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const listName = btn.dataset.add;
-      state[listName].push({ key: '', value: '', enabled: true });
+      state[listName].push({ key: '', value: '', enabled: false });
       renderKv(listName);
       const tbody = $(KV_TABLES[listName]);
       const lastRow = tbody.rows[tbody.rows.length - 1];
