@@ -390,6 +390,10 @@ function escapeRegExp(s) {
 }
 
 async function sendRequest() {
+  // Ctrl+Enter / Enter must not fire a request from behind an open
+  // modal (paste-confirm, import, save) the user is still deciding on.
+  if (!abortController &&
+      ['pasteConfirmModal', 'importModal', 'saveModal'].some((id) => !$(id).hidden)) return;
   if (abortController) { // button acts as cancel while sending
     abortReason = 'cancel';
     abortController.abort();
@@ -523,7 +527,9 @@ async function sendRequest() {
     $('expandAllBtn').hidden = true;
     $('collapseAllBtn').hidden = true;
     $('downloadResponseBtn').disabled = true;
-    addHistory(0, sentSnapshot);
+    // A user-cancelled send is not a failed request; recording it
+    // as one buries real failures in the history list.
+    if (abortReason !== 'cancel') addHistory(0, sentSnapshot);
   } finally {
     clearTimeout(timeout);
     abortController = null;
@@ -626,7 +632,8 @@ function renderResponse() {
   } else {
     const text = lastResponse.text;
     if (!text) { box.innerHTML = '<span class="response-empty">(空响应)</span>'; return; }
-    if (text.length < 1024 * 1024 && !Core.hasLossyJsonNumber(text)) {
+    if (text.length < 1024 * 1024 && !Core.hasLossyJsonNumber(text) &&
+        !Core.hasDuplicateJsonKeys(text)) {
       try {
         box.innerHTML = renderJsonNode(JSON.parse(text), '');
         $('expandAllBtn').hidden = false;
@@ -638,12 +645,16 @@ function renderResponse() {
         // of letting renderResponse throw into sendRequest's catch,
         // which would report a successful response as a failure.
       }
-    } else if (text.length < 1024 * 1024 && Core.hasLossyJsonNumber(text)) {
-      // e.g. a snowflake ID: JSON.parse would round it in the tree.
+    } else if (text.length < 1024 * 1024 &&
+        (Core.hasLossyJsonNumber(text) || Core.hasDuplicateJsonKeys(text))) {
+      // e.g. a snowflake ID (JSON.parse would round it in the tree)
+      // or a repeated key (the tree would keep only the last value).
       // Show the exact original text; copying already used it as-is.
       try {
         JSON.parse(text);
-        $('responseMeta').textContent += ' · 含超出 JS 安全整数的数字，已显示原文避免精度丢失';
+        $('responseMeta').textContent += Core.hasDuplicateJsonKeys(text)
+          ? ' · 含重复字段名，已显示原文避免字段被吞'
+          : ' · 含超出 JS 安全整数的数字，已显示原文避免精度丢失';
       } catch (e) { /* not json, plain text below */ }
     }
     box.textContent = text;
@@ -663,6 +674,14 @@ function addHistory(status, snapshot) {
   renderHistory();
 }
 
+function statusClass(status) {
+  if (!status) return 'st-fail';
+  if (status >= 200 && status < 300) return 'st-2xx';
+  if (status >= 300 && status < 400) return 'st-3xx';
+  if (status >= 400 && status < 500) return 'st-4xx';
+  return 'st-5xx';
+}
+
 function renderHistory() {
   const list = $('historyList');
   list.innerHTML = '';
@@ -677,8 +696,9 @@ function renderHistory() {
     div.innerHTML =
       '<div class="h-row"><span class="h-method">' + escapeHtml(item.state.method) + '</span>' +
       '<span class="h-url" title="' + escapeHtml(item.state.url) + '">' + escapeHtml(item.state.url) + '</span></div>' +
-      '<div class="h-time">' + escapeHtml(time) +
-      (item.status ? ' · ' + item.status : ' · 失败') + '</div>';
+      '<div class="h-time">' + escapeHtml(time) + ' · ' +
+      '<span class="h-status ' + statusClass(item.status) + '">' +
+      (item.status ? item.status : '失败') + '</span></div>';
     const actions = document.createElement('span');
     actions.className = 'h-actions';
     const save = document.createElement('button');
@@ -942,6 +962,10 @@ function init() {
     // the original text instead of formatting it into wrong data.
     if (Core.hasLossyJsonNumber($('bodyText').value)) {
       toast('含超出 JS 安全整数的数字（如雪花 ID），格式化会改掉数值，已保持原文', 5200);
+      return;
+    }
+    if (Core.hasDuplicateJsonKeys($('bodyText').value)) {
+      toast('含重复字段名，格式化只会保留最后一个、其余会被吞，已保持原文', 5200);
       return;
     }
     try {

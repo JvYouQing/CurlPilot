@@ -516,3 +516,39 @@ test('content-disposition filename: RFC 5987 Chinese name', () => {
   assert.strictEqual(Core.parseContentDispositionFilename(''), '');
   assert.strictEqual(Core.parseContentDispositionFilename('inline'), '');
 });
+
+test('duplicate JSON keys: detected incl. escaped/nested, format/tree must not swallow', () => {
+  assert.strictEqual(Core.hasDuplicateJsonKeys('{"id":1,"id":2}'), true);
+  assert.strictEqual(Core.hasDuplicateJsonKeys('{"a":1,"\\u0061":2}'), true);
+  assert.strictEqual(Core.hasDuplicateJsonKeys('{"a":{"b":1,"b":2}}'), true);
+  assert.strictEqual(Core.hasDuplicateJsonKeys('[{"a":1},{"a":2}]'), false);
+  assert.strictEqual(Core.hasDuplicateJsonKeys('{"a":"\\"id\\":1,\\"id\\":2"}'), false);
+  assert.strictEqual(Core.hasDuplicateJsonKeys('not json'), false);
+});
+
+test('build: value-only rows warn instead of vanishing; empty JSON body still sends', () => {
+  const s = Core.emptyState();
+  s.method = 'POST'; s.url = 'http://x.test/api';
+  s.params = [{ key: '', value: 'orphan', enabled: true }];
+  s.bodyType = 'json'; s.bodyText = '';
+  const req = Core.buildRequest(s);
+  assert.ok(req.warnings.some((w) => w.includes('orphan')));
+  assert.deepStrictEqual(req.body, { kind: 'text', text: '' });
+  assert.ok(req.headers.some(([k, v]) => k === 'Content-Type' && v === 'application/json'));
+  const get = Core.buildRequest({ ...s, method: 'GET', params: [] });
+  assert.strictEqual(get.body.kind, 'none');
+  assert.ok(!get.warnings.some((w) => w.includes('不能带 Body')));
+});
+
+test('import: -F file field arrives unchecked; -d empty keeps curl default content type', () => {
+  const { state, warnings } = Core.parseCurl(
+    'curl http://x.test/up -F "file=@a.png;type=image/png" -F "name=test"');
+  assert.strictEqual(state.formFields[0].enabled, false);
+  assert.strictEqual(state.formFields[1].enabled, true);
+  assert.ok(warnings.some((w) => w.includes('文件上传')));
+  const empty = Core.parseCurl("curl -X POST http://x.test/api -d ''");
+  const req = Core.buildRequest(empty.state);
+  assert.deepStrictEqual(req.body, { kind: 'text', text: '' });
+  assert.ok(req.headers.some(([k, v]) =>
+    k === 'Content-Type' && v === 'application/x-www-form-urlencoded'));
+});

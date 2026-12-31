@@ -107,6 +107,69 @@
     return false;
   }
 
+
+  /* True when JSON text repeats a key inside one object, e.g.
+   * {"id":1,"id":2}. JSON.parse keeps only the last value, so
+   * formatting such a body (or rendering a response as a tree)
+   * silently drops the earlier field. Keys are compared after
+   * decoding, so "a" and "\u0061" count as the same key.
+   * Invalid JSON returns false; the caller's parse reports it. */
+  function hasDuplicateJsonKeys(text) {
+    const s = String(text || '');
+    let i = 0;
+    let dup = false;
+    const ws = () => { while (i < s.length && ' \t\n\r'.includes(s[i])) i++; };
+    const parseString = () => {
+      const start = i;
+      i++; // opening quote
+      while (i < s.length && s[i] !== '"') { if (s[i] === '\\') i++; i++; }
+      i++; // closing quote
+      try { return JSON.parse(s.slice(start, i)); } catch (e) { return s.slice(start, i); }
+    };
+    const parseValue = () => {
+      ws();
+      const ch = s[i];
+      if (ch === '{') {
+        i++;
+        const seen = new Set();
+        ws();
+        if (s[i] === '}') { i++; return; }
+        while (i < s.length) {
+          ws();
+          if (s[i] !== '"') return;
+          const key = parseString();
+          if (seen.has(key)) dup = true;
+          seen.add(key);
+          ws();
+          if (s[i] === ':') i++;
+          parseValue();
+          ws();
+          if (s[i] === ',') { i++; continue; }
+          if (s[i] === '}') i++;
+          return;
+        }
+        return;
+      }
+      if (ch === '[') {
+        i++;
+        ws();
+        if (s[i] === ']') { i++; return; }
+        while (i < s.length) {
+          parseValue();
+          ws();
+          if (s[i] === ',') { i++; continue; }
+          if (s[i] === ']') i++;
+          return;
+        }
+        return;
+      }
+      if (ch === '"') { parseString(); return; }
+      while (i < s.length && !',}] \t\n\r'.includes(s[i])) i++;
+    };
+    try { parseValue(); } catch (e) { return false; }
+    return dup;
+  }
+
   /* Decode a response body honouring the charset in Content-Type.
    * resp.text() always decodes as UTF-8, which turns a GBK-encoded
    * intranet response into mojibake (and copying/downloading that
@@ -423,7 +486,9 @@
           }
           const semi = value.indexOf(';');
           if (value.startsWith('@')) {
-            warnings.push('表单字段 ' + key + ' 是文件上传 (' + value + ')，浏览器里需要重新选择文件，第一版先按文本发送');
+            warnings.push('表单字段 ' + key + ' 是文件上传 (' + value + ')，浏览器里选不了文件，已默认不勾选该字段，避免把 @文件名 当文本发出去；需要时手动勾选或改成文本值');
+            formFields.push({ key, value, enabled: false });
+            break;
           } else if (semi !== -1 && /;\s*(type|filename)=/.test(value)) {
             value = value.slice(0, semi);
           }
@@ -650,7 +715,11 @@
       } else {
         state.bodyType = 'raw';
         state.bodyText = joined;
-        if (contentType) state.rawContentType = contentType.split(';')[0].trim();
+        // curl -d '' still sends an (empty) body with this default
+        // Content-Type; keep it instead of guessing text/plain.
+        state.rawContentType = contentType
+          ? contentType.split(';')[0].trim()
+          : 'application/x-www-form-urlencoded';
       }
     }
 
@@ -748,12 +817,29 @@
       }
     }
 
-    let body = { kind: 'none' };
+    // Rows with a value but no name are dropped from the request;
+    // say so instead of letting them vanish (a forgotten key name
+    // otherwise looks exactly like the server ignoring the field).
     const type = state.bodyType || 'none';
+    [['Params', state.params], ['Headers', state.headers],
+     ...(type === 'urlencoded' ? [['表单', state.urlencodedFields]] : []),
+     ...(type === 'formdata' ? [['表单', state.formFields]] : [])
+    ].forEach(([label, list]) => {
+      (list || []).forEach((row) => {
+        if (row.enabled && row.key === '' && row.value !== '') {
+          warnings.push(label + ' 里有一行只填了值「' + row.value + '」没填名字，发送时会被丢弃');
+        }
+      });
+    });
+
+    let body = { kind: 'none' };
     if (type === 'json' || type === 'raw') {
+      // An explicitly chosen JSON/Raw body sends even when empty
+      // (curl -d '' sends Content-Length: 0 with a Content-Type;
+      // some APIs reject a POST with no body at all differently).
       const text = state.bodyText || '';
-      if (text !== '') body = { kind: 'text', text };
-      if (!hasHeader('Content-Type') && text !== '') {
+      body = { kind: 'text', text };
+      if (!hasHeader('Content-Type')) {
         setHeader('Content-Type', type === 'json' ? 'application/json' : (state.rawContentType || 'text/plain'));
       }
     } else if (type === 'urlencoded') {
@@ -827,8 +913,15 @@
     });
 
     if ((method === 'GET' || method === 'HEAD') && body.kind !== 'none') {
-      warnings.push(method + ' 请求不能带 Body，浏览器会丢弃 Body；如需发送请改用 POST/PUT');
+      const emptyText = body.kind === 'text' && body.text === '';
+      if (!emptyText) {
+        warnings.push(method + ' 请求不能带 Body，浏览器会丢弃 Body；如需发送请改用 POST/PUT');
+      }
       body = { kind: 'none' };
+      if (emptyText) {
+        headers = headers.filter(([k]) => k.toLowerCase() !== 'content-type' ||
+          (state.headers || []).some((h) => h.enabled && h.key.trim().toLowerCase() === 'content-type'));
+      }
     }
 
     return { method, url, headers, body, warnings };
@@ -870,7 +963,7 @@
   }
 
   const api = {
-    emptyState, normalizeState, hasLossyJsonNumber,
+    emptyState, normalizeState, hasLossyJsonNumber, hasDuplicateJsonKeys,
     decodeResponseText, isBinaryContentType, parseContentDispositionFilename,
     tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson
   };

@@ -104,6 +104,11 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .history-item .h-time { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.history-item .h-status { font-weight: 700; }
+.history-item .st-2xx { color: #16a34a; }
+.history-item .st-3xx { color: #2563eb; }
+.history-item .st-4xx { color: #ea580c; }
+.history-item .st-5xx, .history-item .st-fail { color: var(--red); }
 .history-item .h-del {
   position: absolute; top: 4px; right: 6px; border: none; background: none;
   color: var(--muted); cursor: pointer; font-size: 14px;
