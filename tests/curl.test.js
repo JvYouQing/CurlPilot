@@ -552,3 +552,151 @@ test('import: -F file field arrives unchecked; -d empty keeps curl default conte
   assert.ok(req.headers.some(([k, v]) =>
     k === 'Content-Type' && v === 'application/x-www-form-urlencoded'));
 });
+
+/* ---- v1.2.2: short clusters / value flags stealing the URL ---- */
+
+test('import: short clusters ending in a value flag (-sH/-su/-sX/-sd) keep the real URL', () => {
+  const h = Core.parseCurl("curl -sH 'X-Token: abc' https://example.com/api");
+  assert.strictEqual(h.state.url, 'https://example.com/api');
+  assert.deepStrictEqual(h.state.headers, [{ key: 'X-Token', value: 'abc', enabled: true }]);
+  assert.deepStrictEqual(h.warnings, []);
+  const u = Core.parseCurl('curl -su admin:secret https://example.com/api');
+  assert.strictEqual(u.state.url, 'https://example.com/api');
+  assert.strictEqual(u.state.auth.username, 'admin');
+  assert.strictEqual(u.state.auth.password, 'secret');
+  const x = Core.parseCurl('curl -sX DELETE https://example.com/api/1');
+  assert.strictEqual(x.state.method, 'DELETE');
+  assert.strictEqual(x.state.url, 'https://example.com/api/1');
+  const d = Core.parseCurl("curl -sd 'a=1' https://example.com/api");
+  assert.strictEqual(d.state.method, 'POST');
+  assert.strictEqual(d.state.url, 'https://example.com/api');
+  assert.deepStrictEqual(d.state.urlencodedFields, [{ key: 'a', value: '1', enabled: true }]);
+});
+
+test('import: -sG stays GET with query, -sI/-skI stay HEAD, -4 is quiet', () => {
+  const g = Core.parseCurl("curl -sG -d 'q=vue' https://example.com/search");
+  assert.strictEqual(g.state.method, 'GET');
+  assert.strictEqual(g.state.bodyType, 'none');
+  assert.deepStrictEqual(g.state.params, [{ key: 'q', value: 'vue', enabled: true }]);
+  assert.deepStrictEqual(g.warnings, []);
+  assert.strictEqual(Core.parseCurl('curl -sI https://example.com/api').state.method, 'HEAD');
+  const ski = Core.parseCurl('curl -skI https://example.com/api');
+  assert.strictEqual(ski.state.method, 'HEAD');
+  assert.ok(ski.warnings.some((w) => w.includes('证书校验')));
+  assert.deepStrictEqual(Core.parseCurl('curl -4 https://example.com/api').warnings, []);
+});
+
+test('import: attached ignored value flags (-m5/-oout/-xproxy/-Tfile) keep URL and warnings', () => {
+  const m = Core.parseCurl('curl -m5 -oout.json https://example.com/api');
+  assert.strictEqual(m.state.url, 'https://example.com/api');
+  assert.deepStrictEqual(m.warnings, []);
+  const x = Core.parseCurl('curl -xhttp://127.0.0.1:7890 https://example.com/api');
+  assert.strictEqual(x.state.url, 'https://example.com/api');
+  assert.ok(x.warnings.some((w) => w.includes('代理参数已忽略')));
+  const t = Core.parseCurl('curl -Tdata.json https://example.com/up');
+  assert.strictEqual(t.state.url, 'https://example.com/up');
+  assert.ok(t.warnings.some((w) => w.includes('文件上传已忽略')));
+});
+
+test('import: value flags do not steal the URL (--max-redirs/--noproxy/--socks5-hostname/-U/--unix-socket)', () => {
+  for (const cmd of [
+    'curl --max-redirs 5 https://example.com/api',
+    'curl --noproxy localhost https://example.com/api',
+    'curl --trace trace.txt https://example.com/api',
+    'curl --netrc-file ~/.netrc https://example.com/api'
+  ]) {
+    assert.strictEqual(Core.parseCurl(cmd).state.url, 'https://example.com/api', cmd);
+  }
+  const socks = Core.parseCurl('curl --socks5-hostname 127.0.0.1:1080 https://example.com/api');
+  assert.strictEqual(socks.state.url, 'https://example.com/api');
+  assert.ok(socks.warnings.some((w) => w.includes('代理参数已忽略')));
+  const proxyUser = Core.parseCurl('curl -U proxyuser:proxypass https://example.com/api');
+  assert.strictEqual(proxyUser.state.url, 'https://example.com/api');
+  assert.ok(proxyUser.warnings.some((w) => w.includes('代理账号参数已忽略')));
+  const sock = Core.parseCurl('curl --unix-socket /var/run/docker.sock http://localhost/containers/json');
+  assert.strictEqual(sock.state.url, 'http://localhost/containers/json');
+  assert.ok(sock.warnings.some((w) => w.includes('Unix socket')));
+  const sig = Core.parseCurl("curl --aws-sigv4 'aws:amz:us-east-1:s3' https://example.com/api");
+  assert.strictEqual(sig.state.url, 'https://example.com/api');
+  assert.ok(sig.warnings.some((w) => w.includes('AWS 签名')));
+});
+
+test('import: bool flags do not eat the URL (--http2-prior-knowledge/--tlsv1.2)', () => {
+  const h2 = Core.parseCurl('curl --http2-prior-knowledge http://localhost:8080/api');
+  assert.strictEqual(h2.state.url, 'http://localhost:8080/api');
+  assert.deepStrictEqual(h2.warnings, []);
+  assert.deepStrictEqual(
+    Core.parseCurl('curl --tlsv1.2 --compressed https://example.com/api').warnings, []);
+});
+
+test('import: -k warns instead of silently dropping the cert bypass', () => {
+  const { warnings } = Core.parseCurl('curl -k https://self-signed.example.com/api');
+  assert.ok(warnings.some((w) => w.includes('证书校验')));
+});
+
+test('-G nameless --data-urlencode survives send/copy next to other params', () => {
+  const { state, warnings } = Core.parseCurl(
+    "curl -G 'https://example.com/s?a=1' --data-urlencode 'hello world'");
+  assert.deepStrictEqual(warnings, []);
+  assert.strictEqual(Core.buildRequest(state).url,
+    'https://example.com/s?a=1&hello+world');
+  assert.ok(Core.buildCurl(state).includes('hello+world'));
+  // a bare segment represented by a param row is not duplicated
+  const s = Core.emptyState();
+  s.url = 'https://example.com/?flag&a=1';
+  s.params = [
+    { key: 'flag', value: '', enabled: true },
+    { key: 'a', value: '1', enabled: true }
+  ];
+  assert.strictEqual(Core.buildRequest(s).url, 'https://example.com/?flag=&a=1');
+});
+
+test('import: --json adds Content-Type/Accept independently of user headers', () => {
+  const a = Core.parseCurl(
+    "curl https://example.com --json '{\"a\":1}' -H 'Accept: text/plain'").state;
+  assert.deepStrictEqual(a.headers.filter((h) => h.key === 'Accept'),
+    [{ key: 'Accept', value: 'text/plain', enabled: true }]);
+  assert.ok(a.headers.some((h) => h.key === 'Content-Type' && h.value === 'application/json'));
+  const b = Core.parseCurl(
+    "curl https://example.com --json '{\"a\":1}' -H 'Content-Type: application/vnd.api+json'").state;
+  assert.ok(b.headers.some((h) => h.key === 'Accept' && h.value === 'application/json'));
+  assert.strictEqual(b.headers.filter((h) => h.key === 'Content-Type').length, 1);
+});
+
+test('import: -u without password and nameless header warn; ftp scheme warns', () => {
+  const u = Core.parseCurl('curl -u admin https://example.com/api');
+  assert.strictEqual(u.state.auth.username, 'admin');
+  assert.ok(u.warnings.some((w) => w.includes('交互输入密码')));
+  assert.deepStrictEqual(
+    Core.parseCurl('curl -u admin: https://example.com/api').warnings, []);
+  const h = Core.parseCurl("curl https://example.com -H ': orphan'");
+  assert.ok(h.warnings.some((w) => w.includes('无法解析的请求头')));
+  const ftp = Core.parseCurl('curl ftp://example.com/file.txt');
+  assert.ok(ftp.warnings.some((w) => w.includes('ftp://')));
+  assert.ok(Core.buildRequest(ftp.state).warnings.some((w) => w.includes('http/https')));
+});
+
+test('export: custom method with shell-active characters is quoted and round-trips', () => {
+  const { state } = Core.parseCurl('curl -X "A\'B" https://example.com/api');
+  const back = Core.parseCurl(Core.buildCurl(state));
+  assert.strictEqual(back.state.method, "A'B");
+  assert.strictEqual(back.state.url, 'https://example.com/api');
+  const s = Core.emptyState();
+  s.method = 'POST'; s.url = 'https://example.com';
+  assert.ok(Core.buildCurl(s).includes('-X \\\n  POST'));
+});
+
+test('import: shell plumbing and PowerShell continuation do not warn or eat args', () => {
+  const pipe = Core.parseCurl('curl -s https://example.com/api | jq .');
+  assert.strictEqual(pipe.state.url, 'https://example.com/api');
+  assert.deepStrictEqual(pipe.warnings, []);
+  const redir = Core.parseCurl('curl https://example.com/api > out.json');
+  assert.deepStrictEqual(redir.warnings, []);
+  const ps = Core.parseCurl(
+    'curl.exe https://example.com/api `\n  -H "X-Token: abc" `\n  -d \'{"a":1}\'');
+  assert.strictEqual(ps.state.method, 'POST');
+  assert.deepStrictEqual(ps.warnings, []);
+  const dd = Core.parseCurl('curl -- https://example.com/api');
+  assert.strictEqual(dd.state.url, 'https://example.com/api');
+  assert.deepStrictEqual(dd.warnings, []);
+});

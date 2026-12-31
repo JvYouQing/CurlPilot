@@ -331,23 +331,70 @@
 
   /* ---------------- cURL parsing ---------------- */
 
+  /* Flags that take a value but do not change the request the browser
+   * sends. They must be listed (or in CONSEQUENTIAL_FLAGS): an unknown
+   * value flag leaves its value behind as a positional token, which
+   * then becomes the URL and pushes the real URL out as "extra"
+   * (curl --max-redirs 5 https://... used to import https://5). */
   const VALUE_FLAGS_IGNORED = new Set([
     '--connect-timeout', '--max-time', '-m', '--retry', '--retry-delay',
-    '--retry-max-time', '--cacert', '--cert', '-E', '--key', '--proxy', '-x',
-    '--proxy-user', '--resolve', '--interface', '--limit-rate', '--output',
+    '--retry-max-time', '--retry-after', '--cacert', '--cert', '-E', '--key',
+    '--proxy', '-x', '--interface', '--limit-rate', '--output',
     '-o', '--dump-header', '-D', '--cookie-jar', '-c', '--write-out', '-w',
     '--config', '-K', '--upload-file', '-T', '--range', '-r', '--referer',
-    '--ciphers', '--tls-max', '--http2-prior-knowledge'
+    '--ciphers', '--tls-max', '--max-redirs', '--noproxy', '--proxy-header',
+    '--proxy-cacert', '--proxy-cert', '--proxy-key', '--proxy-ciphers',
+    '--proxy-tls-max', '--trace', '--trace-ascii', '--stderr', '--libcurl',
+    '--keepalive-time', '--keepalive-cnt', '--max-filesize', '--max-connects',
+    '--local-port', '--dns-servers', '--dns-interface', '--dns-ipv4-addr',
+    '--dns-ipv6-addr', '--etag-save', '--etag-compare', '--alt-svc', '--hsts',
+    '--output-dir', '--request-target', '--happy-eyeballs-timeout-ms',
+    '--parallel-max', '--rate', '--cert-type', '--key-type', '--pass',
+    '--pinnedpubkey', '--crlfile', '--capath', '--doh-url',
+    '--expect100-timeout', '--create-file-mode', '--continue-at', '-C',
+    '--ftp-port', '-P', '--ftp-account', '--ftp-method', '--quote', '-Q',
+    '--telnet-option', '-t', '--speed-limit', '-Y', '--speed-time', '-y',
+    '--time-cond', '-z', '--engine', '--curves', '--sigalgs',
+    '--tls13-ciphers', '--hostpubmd5', '--hostpubsha256', '--krb',
+    '--service-name', '--delegation', '--mail-from', '--mail-rcpt',
+    '--mail-auth', '--login-options', '--sasl-authzid', '--tlsauthtype',
+    '--tlsuser', '--tlspassword', '--random-file', '--egd-file',
+    '--variable', '--expand-header', '--expand-data', '--expand-url',
+    '--expand-user'
   ]);
   const BOOL_FLAGS_IGNORED = new Set([
-    '-k', '--insecure', '-s', '--silent', '-S', '--show-error', '-i',
+    '-s', '--silent', '-S', '--show-error', '-i',
     '--include', '-v', '--verbose', '--compressed', '-L', '--location',
-    '--location-trusted', '-f', '--fail', '--fail-with-body', '-#',
+    '-f', '--fail', '--fail-with-body', '-#',
     '--progress-bar', '--http1.1', '--http2', '--http3', '-g', '--globoff',
     '--no-buffer', '-N', '--raw', '--path-as-is', '-q', '--disable',
     '--remote-name', '-O', '--create-dirs', '--anyauth', '--basic',
-    '-0', '--http1.0'
+    '-0', '--http1.0', '--http0.9', '--http2-prior-knowledge',
+    '-a', '--append', '-B', '--use-ascii', '-h', '--help', '-j',
+    '--junk-session-cookies', '-J', '--remote-header-name', '-l',
+    '--list-only', '-M', '--manual', '-p', '--proxytunnel', '-R',
+    '--remote-time', '-V', '--version', '-Z', '--parallel',
+    '--parallel-immediate', '-1', '-2', '-3', '-4', '-6', '--ipv4',
+    '--ipv6', '--tlsv1', '--tlsv1.0', '--tlsv1.1', '--tlsv1.2',
+    '--tlsv1.3', '--sslv2', '--sslv3', '--ssl-reqd', '--no-keepalive',
+    '--tcp-nodelay', '--tcp-fastopen', '--no-alpn', '--no-npn',
+    '--cert-status', '--doh-cert-status', '--proxy-anyauth',
+    '--proxy-basic', '--proxy-digest', '--proxy-ntlm', '--proxy-negotiate',
+    '--netrc-optional', '--fail-early', '--retry-all-errors',
+    '--retry-connrefused', '--form-escape', '--trace-time', '--trace-ids',
+    '--remove-on-error', '--skip-existing', '--disable-epsv',
+    '--disable-eprt', '--ftp-skip-pasv-ip', '--ftp-ssl-ccc',
+    '--ssl-allow-beast', '--no-sessionid', '--sessionid', '--certinfo'
   ]);
+
+  /* Short-option clusters: curl packs bool letters and one trailing
+   * value letter into a single token (-sH 'X: y', -su user:pass,
+   * -sG -d q=1, -sI, -skd'...', -m5, -xproxy). Without expanding
+   * them the whole cluster is "unrecognized" and its value becomes
+   * the URL. BOOL_SHORT includes G/I (handled in the switch);
+   * VALUE_SHORT's value is the rest of the token or the next token. */
+  const BOOL_SHORT = new Set('aBfgGhiIjJklLMnNOpqRsSvVZ012346#');
+  const VALUE_SHORT = new Set('AbcCdDeEFHKmoPQrtTuUwxXyYz');
 
   /* Ignored flags that change where/what is sent. Silently dropping
    * them sends a different request than the pasted command (direct
@@ -360,10 +407,30 @@
     '--config': '--config 配置文件已忽略：里面的参数没有导入，请把配置内容展开成 cURL 参数再导入',
     '-x': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
     '--proxy': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '--socks5': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '--socks5-hostname': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '--socks4': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '--socks4a': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '--preproxy': '代理参数已忽略：浏览器插件无法走这个代理，请求会直连',
+    '-U': '代理账号参数已忽略：浏览器插件无法走代理，请求会直连',
+    '--proxy-user': '代理账号参数已忽略：浏览器插件无法走代理，请求会直连',
+    '--unix-socket': '--unix-socket 已忽略：浏览器里无法走 Unix socket，请求会按 URL 的主机端口直连',
+    '--abstract-unix-socket': '--abstract-unix-socket 已忽略：浏览器里无法走 Unix socket，请求会按 URL 的主机端口直连',
+    '--aws-sigv4': '--aws-sigv4 签名已忽略：请求不会带 AWS 签名发送，服务端多半会拒绝',
+    '--netrc-file': '--netrc-file 已忽略：文件里的账号密码没有导入，请在 Auth 页手动填写',
+    '--resolve': '--resolve 已忽略：请求会按正常 DNS 解析，不会连到指定的 IP',
+    '--connect-to': '--connect-to 已忽略：请求会按 URL 的主机端口直连，不会连到指定的地址',
     '-E': '客户端证书参数已忽略：浏览器里无法使用该证书文件，请求会不带客户端证书发送',
     '--cert': '客户端证书参数已忽略：浏览器里无法使用该证书文件，请求会不带客户端证书发送',
     '--key': '客户端证书参数已忽略：浏览器里无法使用该证书文件，请求会不带客户端证书发送',
     '--cacert': 'CA 证书参数已忽略：HTTPS 校验按浏览器自己的证书信任走'
+  };
+  /* Same idea for bool flags (no value to consume). */
+  const CONSEQUENTIAL_BOOL_FLAGS = {
+    '-k': '-k/--insecure 已忽略：浏览器无法跳过 HTTPS 证书校验，自签名证书需先在浏览器里打开该地址并信任',
+    '--insecure': '-k/--insecure 已忽略：浏览器无法跳过 HTTPS 证书校验，自签名证书需先在浏览器里打开该地址并信任',
+    '--netrc': '--netrc 已忽略：~/.netrc 里的账号密码没有导入，请在 Auth 页手动填写',
+    '--location-trusted': '--location-trusted 已忽略：重定向到其他域名时浏览器不会把 Authorization 带过去'
   };
 
   function looksLikeJson(s) {
@@ -408,8 +475,9 @@
     function addHeader(raw) {
       const idx = raw.indexOf(':');
       if (idx === -1) {
-        if (raw.endsWith(';')) {
-          state.headers.push({ key: raw.slice(0, -1).trim(), value: '', enabled: true });
+        const key = raw.endsWith(';') ? raw.slice(0, -1).trim() : '';
+        if (key) {
+          state.headers.push({ key, value: '', enabled: true });
         } else if (raw.trim()) {
           warnings.push('无法解析的请求头: ' + raw);
         }
@@ -419,15 +487,51 @@
       const value = raw.slice(idx + 1).trim();
       // curl: -H 'Accept:' removes the header, -H 'Accept;' sends it empty
       if (key) state.headers.push({ key, value, enabled: value !== '' });
+      else if (raw.trim()) warnings.push('无法解析的请求头: ' + raw);
     }
 
+    let endOfOptions = false;
     for (let i = 1; i < tokens.length; i++) {
       let tok = tokens[i];
       let inlineValue = null;
-      const eq = tok.indexOf('=');
-      if (tok.startsWith('--') && eq > 2) {
-        inlineValue = tok.slice(eq + 1);
-        tok = tok.slice(0, eq);
+      if (!endOfOptions) {
+        if (tok === '--') { endOfOptions = true; continue; }
+        // PowerShell line continuation is a standalone backtick token
+        if (tok === '`') continue;
+        // Shell plumbing after the command (curl ... | jq ., > out.json,
+        // && echo) is not curl arguments; stop instead of warning on
+        // every token. Quoted '|' etc. as a flag value never reach here:
+        // takeValue consumes them directly.
+        if (['|', '||', '>', '>>', '&&', '&', ';', '2>&1'].includes(tok) ||
+            /^\d+>>?$/.test(tok)) break;
+        const eq = tok.indexOf('=');
+        if (tok.startsWith('--') && eq > 2) {
+          inlineValue = tok.slice(eq + 1);
+          tok = tok.slice(0, eq);
+        } else if (/^-[A-Za-z0-9#]/.test(tok)) {
+          // Expand a short-option cluster into single flags, splicing
+          // an attached value (-XPUT, -H'Accept: x', -d'{"a":1}',
+          // -m5, -xproxy) in as the next token for takeValue.
+          const letters = tok.slice(1);
+          const expanded = [];
+          let known = true;
+          for (let j = 0; j < letters.length; j++) {
+            const ch = letters[j];
+            if (BOOL_SHORT.has(ch)) { expanded.push('-' + ch); continue; }
+            if (VALUE_SHORT.has(ch)) {
+              expanded.push('-' + ch);
+              const rest = letters.slice(j + 1).replace(/^=/, '');
+              if (rest) expanded.push(rest);
+              break;
+            }
+            known = false;
+            break;
+          }
+          if (known && (expanded.length > 1 || expanded[0] !== tok)) {
+            tokens.splice(i, 1, ...expanded);
+            tok = tokens[i];
+          }
+        }
       }
       const takeValue = () => {
         if (inlineValue !== null) return inlineValue;
@@ -436,19 +540,11 @@
         return '';
       };
 
-      // attached short option values, e.g. -XPUT, -H'Accept: x', -d'{"a":1}', -skd'...'
-      const attached = /^-([ksSivLfNqOg]*)([XHdFubAe])([\s\S]+)$/.exec(tok);
-      if (attached && attached[1].split('').every((c) => BOOL_FLAGS_IGNORED.has('-' + c))) {
-        inlineValue = attached[3].replace(/^=/, '');
-        tok = '-' + attached[2];
+      if (endOfOptions) {
+        if (!url) url = tok;
+        else warnings.push('忽略多余的参数: ' + tok);
+        continue;
       }
-
-      // combined short flags, e.g. -skL
-      if (/^-[a-zA-Z]{2,}$/.test(tok) && !tok.startsWith('--')) {
-        const letters = tok.slice(1).split('');
-        if (letters.every((c) => BOOL_FLAGS_IGNORED.has('-' + c))) continue;
-      }
-
       switch (tok) {
         case '-X': case '--request':
           method = takeValue().toUpperCase();
@@ -501,6 +597,11 @@
           state.auth.type = 'basic';
           state.auth.username = c === -1 ? raw : raw.slice(0, c);
           state.auth.password = c === -1 ? '' : raw.slice(c + 1);
+          if (c === -1) {
+            // curl -u admin prompts for the password interactively;
+            // without this the empty password goes out silently.
+            warnings.push('-u 只给了用户名，curl 原本会交互输入密码，插件里已按空密码填入，请在 Auth 页补上密码');
+          }
           break;
         }
         case '--oauth2-bearer':
@@ -532,6 +633,10 @@
           method = 'HEAD';
           break;
         default:
+          if (tok in CONSEQUENTIAL_BOOL_FLAGS) {
+            warnings.push(CONSEQUENTIAL_BOOL_FLAGS[tok]);
+            break;
+          }
           if (BOOL_FLAGS_IGNORED.has(tok)) break;
           if (tok in CONSEQUENTIAL_FLAGS) {
             takeValue();
@@ -553,6 +658,11 @@
       const isLocal = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(url);
       url = (isLocal ? 'http://' : 'https://') + url;
       warnings.push('URL 没有协议，已补 ' + (isLocal ? 'http://' : 'https://'));
+    }
+    const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(url);
+    if (scheme && !/^https?$/i.test(scheme[1])) {
+      warnings.push('URL 是 ' + scheme[1].toLowerCase() +
+        ':// 协议，浏览器插件只能发送 http/https 请求，发送会失败');
     }
     state.url = url;
 
@@ -703,9 +813,16 @@
       } else if (jsonFlag || /application\/json|\+json/i.test(contentType) || looksLikeJson(joined)) {
         state.bodyType = 'json';
         state.bodyText = joined;
-        if (jsonFlag && !contentType) {
-          state.headers.push({ key: 'Content-Type', value: 'application/json', enabled: true });
-          state.headers.push({ key: 'Accept', value: 'application/json', enabled: true });
+        if (jsonFlag) {
+          // curl --json adds both headers, each only when the user
+          // did not set that one themselves: a custom Content-Type
+          // still gets Accept, a custom Accept must not be duplicated.
+          if (!contentType) {
+            state.headers.push({ key: 'Content-Type', value: 'application/json', enabled: true });
+          }
+          if (!state.headers.some((h) => h.enabled && h.key.toLowerCase() === 'accept')) {
+            state.headers.push({ key: 'Accept', value: 'application/json', enabled: true });
+          }
         }
       } else if (/^[\w.\-[\]]+=[^&]*(&[\w.\-[\]]+=[^&]*)*$/.test(joined)) {
         state.bodyType = 'urlencoded';
@@ -731,6 +848,26 @@
 
   /* ---------------- request building ---------------- */
 
+  /* Bare query segments (no '=') that the Params table does not
+   * represent, e.g. the 'hello+world' from
+   * curl -G 'https://x/s?a=1' --data-urlencode 'hello world'.
+   * Rebuilding the query from param rows alone silently dropped
+   * them on send/copy; callers re-append them verbatim. A segment
+   * whose decoded text is a param key (?flag with a flag row) is
+   * represented by the table and not returned. */
+  function namelessQuerySegments(search, params) {
+    const raw = String(search || '').replace(/^\?/, '');
+    if (!raw) return [];
+    const represented = new Set(
+      (params || []).filter((p) => p.key !== '').map((p) => p.key));
+    return raw.split('&').filter((seg) => {
+      if (!seg || seg.includes('=')) return false;
+      let decoded = seg;
+      try { decoded = decodeURIComponent(seg.replace(/\+/g, ' ')); } catch (e) { /* keep raw */ }
+      return !represented.has(decoded);
+    });
+  }
+
   function buildRequest(state) {
     const warnings = [];
     const method = (state.method || 'GET').toUpperCase();
@@ -751,6 +888,10 @@
     let urlUserinfo = null;
     try {
       const u = new URL(url);
+      if (!/^https?:$/i.test(u.protocol)) {
+        warnings.push('URL 是 ' + u.protocol +
+          '// 协议，浏览器插件只能发送 http/https 请求，发送会失败');
+      }
       if (u.username || u.password) {
         // fetch() refuses credential URLs; handled as Basic below.
         const dec = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
@@ -762,7 +903,10 @@
       // the UI always leaves a trailing empty row, and clearing the
       // search for that row alone wiped a query that only existed in
       // the URL (restored older states).
+      const bareSegments = namelessQuerySegments(u.search, state.params);
+      let rebuiltQuery = false;
       if ((state.params || []).some((p) => p.key !== '')) {
+        rebuiltQuery = true;
         u.search = '';
         enabledParams.forEach((p) => u.searchParams.append(p.key, p.value));
       }
@@ -773,6 +917,10 @@
             ' 已被 Auth 页的 API Key 覆盖（发送的是 Auth 页的值）');
         }
         u.searchParams.set(apiKeyName, apiKeyValue);
+      }
+      if (rebuiltQuery && bareSegments.length) {
+        const qs = u.searchParams.toString();
+        u.search = qs ? qs + '&' + bareSegments.join('&') : bareSegments.join('&');
       }
       url = u.toString();
     } catch (e) {
@@ -936,7 +1084,13 @@
   function buildCurl(state) {
     const req = buildRequest(state);
     const parts = ['curl'];
-    if (req.method !== 'GET') parts.push('-X', req.method);
+    if (req.method !== 'GET') {
+      // A custom method may contain shell-active characters the
+      // method validator allows (', $, `); unquoted they break the
+      // exported command or expand in the terminal.
+      parts.push('-X', /^[A-Za-z][A-Za-z0-9_-]*$/.test(req.method)
+        ? req.method : shellQuote(req.method));
+    }
     parts.push(shellQuote(req.url));
     req.headers.forEach(([k, v]) => {
       // curl: -H 'X-Empty;' sends an empty header, -H 'X-Empty: ' removes it
@@ -965,7 +1119,8 @@
   const api = {
     emptyState, normalizeState, hasLossyJsonNumber, hasDuplicateJsonKeys,
     decodeResponseText, isBinaryContentType, parseContentDispositionFilename,
-    tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson
+    tokenize, parseCurl, buildRequest, buildCurl, looksLikeJson,
+    namelessQuerySegments
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.CurlPilotCore = api;

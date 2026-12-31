@@ -217,8 +217,16 @@ function syncUrlFromParams() {
   try {
     const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw);
     const u = new URL(hasScheme ? raw : 'http://' + raw);
+    // Bare query segments the Params table cannot represent (from
+    // -G --data-urlencode 'hello world') survive a param edit too,
+    // matching buildRequest instead of vanishing from the URL box.
+    const bareSegments = Core.namelessQuerySegments(u.search, state.params);
     u.search = '';
     enabled.forEach((p) => u.searchParams.append(p.key, p.value));
+    if (bareSegments.length) {
+      const qs = u.searchParams.toString();
+      u.search = qs ? qs + '&' + bareSegments.join('&') : bareSegments.join('&');
+    }
     let out = u.toString();
     if (!hasScheme) out = out.replace(/^http:\/\//, '');
     $('urlInput').value = out;
